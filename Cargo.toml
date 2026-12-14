@@ -1,0 +1,11 @@
+[package]
+name = "pentsts"
+version = "0.1.0"
+edition = "2024"
+description = "CLI para evaluar la seguridad web a partir de evidencias"
+
+[[bin]]
+name = "pentsts"
+path = "main.rs"
+
+[dependencies]
