@@ -4,8 +4,6 @@
 
 Este documento define el funcionamiento previsto del proyecto. El repositorio está en etapa de diseño y los comandos descritos representan la interfaz propuesta. La implementación de la CLI, la integración con OpenCode y el catálogo de herramientas quedan pendientes.
 
-La primera fase de construcción define los módulos de Rust, quién controla una ejecución y qué datos intercambian las tres fases. [Arquitectura de la CLI](docs/arquitectura.md)
-
 ## Experiencia de uso
 
 El objetivo es que el usuario clone el repositorio, instale el binario, configure su modelo y su objetivo una vez, y ejecute `pentsts run` para iniciar el flujo completo.
