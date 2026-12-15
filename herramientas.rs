@@ -1,6 +1,5 @@
-//! Catálogo de fuentes de evidencia. El orquestador abre el archivo elegido por el
-//! usuario y conserva la asociación entre herramienta, referencia y contenido.
-//! Los agentes reciben observaciones de un activo concreto.
+//! Catálogo de formatos y parsers de evidencia, tanto para salidas de
+//! herramientas CLI como para informes locales importados con `--manifest`.
 
 use crate::dominio::{Evidencia, IdEvidencia, Tarea};
 use serde::Deserialize;
@@ -12,6 +11,7 @@ use url::Url;
 pub enum Formato {
     WhoisRdap,
     Wappalyzer,
+    WhatwebJson,
     DominiosPorLinea,
     Httpx,
     Nmap,
@@ -28,7 +28,7 @@ pub const CATALOGO: &[(&str, Formato)] = &[
     ("http-head", Formato::RevisionJson),
     ("whois-rdap", Formato::WhoisRdap),
     ("wappalyzer", Formato::Wappalyzer),
-    ("whatweb", Formato::RevisionJson),
+    ("whatweb", Formato::WhatwebJson),
     ("subfinder", Formato::DominiosPorLinea),
     ("amass", Formato::DominiosPorLinea),
     ("httpx", Formato::Httpx),
@@ -62,6 +62,8 @@ pub struct ResumenFuente {
     pub evidencia: Evidencia,
     pub observaciones_unicas: usize,
     pub incluidas: usize,
+    /// Activos descubiertos por la fuente, pendientes de revisión de alcance.
+    pub descubiertos: Vec<String>,
 }
 
 /// El llamador asigna el ID, la fecha y el activo autorizado. El límite solo
@@ -73,6 +75,20 @@ pub fn importar<R: Read>(
     id: IdEvidencia,
     fecha: &str,
     max_muestra: usize,
+) -> io::Result<ResumenFuente> {
+    importar_con_fallback(tarea, fuente, activo, id, fecha, max_muestra, false)
+}
+
+/// Igual que [`importar`], pero para salidas de herramientas CLI permite un
+/// resumen textual si el formato estructurado no se reconoce.
+pub fn importar_con_fallback<R: Read>(
+    tarea: &Tarea,
+    fuente: FuenteLocal<'_, R>,
+    activo: &str,
+    id: IdEvidencia,
+    fecha: &str,
+    max_muestra: usize,
+    permitir_fallback: bool,
 ) -> io::Result<ResumenFuente> {
     if !tarea
         .fuentes_permitidas
@@ -108,7 +124,12 @@ pub fn importar<R: Read>(
     if contenido.is_empty() {
         return Err(invalido("Archivo vacío"));
     }
-    let observaciones = leer_observaciones(formato, contenido, activo, fuente.herramienta)?;
+    let descubiertos = extraer_descubiertos(formato, contenido);
+    let observaciones = match leer_observaciones(formato, contenido, activo, fuente.herramienta) {
+        Ok(valor) => valor,
+        Err(error) if permitir_fallback => observaciones_texto_libre(contenido, &error),
+        Err(error) => return Err(error),
+    };
     let muestra: Vec<_> = observaciones
         .iter()
         .take(max_muestra)
@@ -146,7 +167,119 @@ pub fn importar<R: Read>(
             observacion,
             referencia: fuente.referencia.to_owned(),
         },
+        descubiertos,
     })
+}
+
+fn observaciones_texto_libre(contenido: &str, error: &io::Error) -> BTreeSet<String> {
+    let mut salida = BTreeSet::new();
+    salida.insert(format!(
+        "Salida textual de la herramienta (el formato estructurado no se reconoció: {error})."
+    ));
+    for linea in contenido
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(200)
+    {
+        let limpia: String = linea
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(400)
+            .collect();
+        salida.insert(format!("Línea informada por la herramienta: {limpia}"));
+    }
+    salida
+}
+
+fn extraer_descubiertos(formato: Formato, contenido: &str) -> Vec<String> {
+    let mut salida = Vec::new();
+    let mut agregar = |valor: &str| {
+        let valor = valor.trim();
+        if !valor.is_empty() && salida.len() < 200 && !salida.iter().any(|v: &String| v == valor) {
+            salida.push(valor.to_owned());
+        }
+    };
+    match formato {
+        Formato::DominiosPorLinea => {
+            for linea in contenido.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                agregar(linea);
+            }
+        }
+        Formato::Katana => {
+            for linea in contenido.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if linea.starts_with("http://") || linea.starts_with("https://") {
+                    agregar(linea.split_whitespace().next().unwrap_or(linea));
+                }
+            }
+        }
+        Formato::Httpx => {
+            for linea in contenido.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if linea.starts_with('{') {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(linea) {
+                        if let Some(url) = v.get("url").and_then(|u| u.as_str()) {
+                            agregar(url);
+                        }
+                    }
+                } else if let Some(url) = linea.split_whitespace().next() {
+                    agregar(url);
+                }
+            }
+        }
+        Formato::Nuclei => {
+            for linea in contenido.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if linea.starts_with('{') {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(linea) {
+                        if let Some(url) = v.get("matched-at").and_then(|u| u.as_str()) {
+                            agregar(url);
+                        }
+                    }
+                } else {
+                    for campo in linea.split(']') {
+                        let campo = campo.trim().trim_start_matches('[');
+                        if campo.starts_with("http://") || campo.starts_with("https://") {
+                            agregar(campo.split_whitespace().next().unwrap_or(campo));
+                        }
+                    }
+                }
+            }
+        }
+        Formato::FfufJson => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(contenido) {
+                if let Some(resultados) = v.get("results").and_then(|r| r.as_array()) {
+                    for r in resultados {
+                        if let Some(url) = r.get("url").and_then(|u| u.as_str()) {
+                            agregar(url);
+                        }
+                    }
+                }
+            }
+        }
+        Formato::ZapJson => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(contenido) {
+                if let Some(sitios) = v.get("site").and_then(|s| s.as_array()) {
+                    for s in sitios {
+                        if let Some(nombre) = s.get("@name").and_then(|n| n.as_str()) {
+                            agregar(nombre);
+                        }
+                    }
+                }
+            }
+        }
+        Formato::WhatwebJson => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(contenido) {
+                if let Some(objetos) = v.as_array() {
+                    for o in objetos {
+                        if let Some(target) = o.get("target").and_then(|t| t.as_str()) {
+                            agregar(target);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    salida
 }
 
 fn invalido(mensaje: impl Into<String>) -> io::Error {
@@ -439,6 +572,22 @@ fn leer_observaciones(
                 }
             }
         }
+        Formato::WhatwebJson => {
+            let valor: serde_json::Value = json(contenido)?;
+            let objetos = valor
+                .as_array()
+                .ok_or_else(|| invalido("WhatWeb requiere un arreglo JSON"))?;
+            for objeto in objetos {
+                let target = objeto.get("target").and_then(|t| t.as_str()).unwrap_or("");
+                if target == activo || pertenece_al_activo(target, activo) {
+                    if let Some(plugins) = objeto.get("plugins").and_then(|p| p.as_object()) {
+                        for nombre in plugins.keys() {
+                            salida.insert(format!("Tecnología detectada por WhatWeb: {nombre}"));
+                        }
+                    }
+                }
+            }
+        }
         Formato::Nmap if !contenido.starts_with('{') => return leer_nmap_gnmap(contenido, activo),
         Formato::Katana if !contenido.starts_with('{') => {
             let mut rutas = BTreeSet::new();
@@ -538,11 +687,17 @@ fn leer_observaciones(
     Ok(salida)
 }
 
-pub(crate) fn consultar_head(objetivo: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn consultar_head(
+    objetivo: &str,
+    alcance: &crate::alcance::AlcanceValidado,
+) -> Result<Vec<u8>, String> {
     let url = Url::parse(objetivo).map_err(|e| e.to_string())?;
     if url.path().contains('%') || url.path().contains("//") || url.path().contains(';') {
         return Err("Ruta ambigua para comprobar las exclusiones HTTP".into());
     }
+    alcance
+        .validar_url(objetivo, false)
+        .map_err(|e| e.to_string())?;
     let cliente = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -569,5 +724,122 @@ pub(crate) fn consultar_head(objetivo: &str) -> Result<Vec<u8>, String> {
             },
         );
     }
-    Ok(serde_json::json!({"herramienta":"http-head","observaciones":[{"activo":objetivo,"resumen":resumen}]}).to_string().into_bytes())
+    let mut observaciones = vec![serde_json::json!({"activo": objetivo, "resumen": resumen})];
+    if let Some(location) = respuesta
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+    {
+        let destino = url.join(location).ok();
+        let resumen_redireccion = match destino.as_ref() {
+            Some(destino) if matches!(destino.scheme(), "http" | "https") => {
+                if alcance
+                    .validar_activo(destino.as_str(), true, false)
+                    .is_ok()
+                {
+                    format!("Redirección dentro del alcance no seguida: {destino}")
+                } else {
+                    format!("Redirección fuera del alcance no seguida: {destino}")
+                }
+            }
+            _ => format!("Redirección no seguida hacia destino no HTTP: {location}"),
+        };
+        observaciones.push(serde_json::json!({
+            "activo": objetivo,
+            "resumen": resumen_redireccion
+        }));
+    }
+    Ok(
+        serde_json::json!({"herramienta":"http-head","observaciones":observaciones})
+            .to_string()
+            .into_bytes(),
+    )
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::dominio::{Capacidad, IdTarea, Importacion, Rol};
+
+    fn tarea(herramienta: &str, activo: &str) -> Tarea {
+        Tarea {
+            id: IdTarea::nuevo(1),
+            proposito: "prueba".into(),
+            rol: Rol::Recoleccion,
+            fuentes_permitidas: vec!["fixture".into()],
+            importacion: Some(Importacion {
+                herramienta: herramienta.into(),
+                activo: activo.into(),
+            }),
+            capacidad: Capacidad::Cli,
+            nota: None,
+            dependencias: vec![],
+            criterio_cierre: "prueba".into(),
+        }
+    }
+
+    fn importar_fixture(herramienta: &str, activo: &str, contenido: &[u8]) -> ResumenFuente {
+        let t = tarea(herramienta, activo);
+        importar(
+            &t,
+            FuenteLocal {
+                herramienta,
+                referencia: "fixture",
+                contenido,
+            },
+            activo,
+            IdEvidencia::nuevo(1),
+            "2026-01-01T00:00:00Z",
+            5,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fixtures_httpx_nuclei_whatweb_zap_nmap() {
+        let activo = "http://127.0.0.1:3000/inicio";
+        let httpx = importar_fixture("httpx", activo, include_bytes!("fixtures/httpx.jsonl"));
+        assert!(httpx.evidencia.observacion.contains("Estado HTTP: 200"));
+        assert!(
+            httpx
+                .descubiertos
+                .iter()
+                .any(|u| u == "https://otro.invalid/fuera")
+        );
+
+        let nuclei = importar_fixture("nuclei", activo, include_bytes!("fixtures/nuclei.jsonl"));
+        assert!(nuclei.evidencia.observacion.contains("exposed-panel"));
+        assert!(
+            nuclei
+                .evidencia
+                .observacion
+                .contains("severidad declarada: high")
+        );
+
+        let whatweb = importar_fixture("whatweb", activo, include_bytes!("fixtures/whatweb.json"));
+        assert!(
+            whatweb
+                .evidencia
+                .observacion
+                .contains("Tecnología detectada por WhatWeb: nginx")
+        );
+
+        let zap = importar_fixture(
+            "zap-pasivo",
+            "http://127.0.0.1:3000",
+            include_bytes!("fixtures/zap.json"),
+        );
+        assert!(
+            zap.evidencia
+                .observacion
+                .contains("X-Content-Type-Options Header Missing")
+        );
+
+        let nmap = importar_fixture("nmap", "127.0.0.1", include_bytes!("fixtures/nmap.gnmap"));
+        assert!(
+            nmap.evidencia
+                .observacion
+                .contains("Puertos abiertos registrados por Nmap: 1")
+        );
+    }
 }

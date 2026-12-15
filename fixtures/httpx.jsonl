@@ -1,0 +1,2 @@
+{"url":"http://127.0.0.1:3000/inicio","status_code":200}
+{"url":"https://otro.invalid/fuera","status_code":404}

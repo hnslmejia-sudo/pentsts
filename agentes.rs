@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::{fmt, io};
 
 use crate::dominio::{
-    Confianza, Correccion, Evidencia, Hallazgo, IdEvidencia, IdTarea, Rol, Tarea, Validacion,
+    Confianza, Correccion, Evidencia, Hallazgo, IdEvidencia, IdTarea, Rol, Severidad, Tarea,
+    Validacion,
 };
 use crate::herramientas::{self, FuenteLocal, ResumenFuente};
 
@@ -82,11 +83,69 @@ pub fn recolectar<R: io::Read>(
     .map_err(ErrorAgente::Fuente)
 }
 
+/// Igual que [`recolectar`], pero permite resumir salidas textuales de una
+/// herramienta CLI cuando su formato estructurado no se reconoce.
+pub fn recolectar_salida<R: io::Read>(
+    tarea: &Tarea,
+    referencia: &str,
+    contenido: R,
+    id: IdEvidencia,
+    fecha: &str,
+    max_muestra: usize,
+) -> Result<ResumenFuente, ErrorAgente> {
+    comprobar_rol(tarea, Rol::Recoleccion)?;
+    let importacion = tarea
+        .importacion
+        .as_ref()
+        .ok_or(ErrorAgente::ImportacionAusente)?;
+    herramientas::importar_con_fallback(
+        tarea,
+        FuenteLocal {
+            herramienta: &importacion.herramienta,
+            referencia,
+            contenido,
+        },
+        &importacion.activo,
+        id,
+        fecha,
+        max_muestra,
+        true,
+    )
+    .map_err(ErrorAgente::Fuente)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Hipotesis {
     pub origen: IdEvidencia,
     pub activo: String,
     pub planteamiento: String,
+    pub severidad: Severidad,
+}
+
+fn severidad_observacion(fuente: &str, texto: &str) -> Severidad {
+    let t = texto.to_ascii_lowercase();
+    if t.contains("severidad declarada: critical") || t.contains("severidad declarada: high") {
+        return Severidad::Alta;
+    }
+    if t.contains("severidad declarada: medium") {
+        return Severidad::Media;
+    }
+    if t.contains("severidad declarada: low") || t.contains("severidad declarada: info") {
+        return Severidad::Baja;
+    }
+    if t.contains("riesgo 3") {
+        return Severidad::Alta;
+    }
+    if t.contains("riesgo 2") {
+        return Severidad::Media;
+    }
+    if t.contains("riesgo 1") || t.contains("riesgo 0") {
+        return Severidad::Baja;
+    }
+    if fuente == "http-head" || fuente == "testssl.sh" {
+        return Severidad::Media;
+    }
+    Severidad::Media
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,7 +182,12 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
             continue;
         }
         if evidencia.fuente == "http-head" && evidencia.observacion.contains("HSTS ausente") {
-            hipotesis.push(Hipotesis { origen: evidencia.id, activo: evidencia.activo.clone(), planteamiento: "La respuesta HTTPS consultada carece de Strict-Transport-Security. Revisar la política HSTS del sitio.".into() });
+            hipotesis.push(Hipotesis {
+                origen: evidencia.id,
+                activo: evidencia.activo.clone(),
+                planteamiento: "La respuesta HTTPS consultada carece de Strict-Transport-Security. Revisar la política HSTS del sitio.".into(),
+                severidad: Severidad::Media,
+            });
         }
         if matches!(
             evidencia.fuente.as_str(),
@@ -144,6 +208,7 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
                     "Revisar las observaciones declaradas por {} en {}.",
                     evidencia.fuente, evidencia.id
                 ),
+                severidad: severidad_observacion(&evidencia.fuente, &evidencia.observacion),
             });
         }
     }
@@ -175,6 +240,8 @@ pub enum DecisionAnalista {
         conclusion: String,
         impacto: String,
         confianza: Confianza,
+        #[serde(default)]
+        severidad: Option<Severidad>,
         correccion: Option<Correccion>,
     },
     Descartar {
@@ -237,6 +304,7 @@ pub fn validar(
                         .into(),
             },
             confianza: Confianza::Baja,
+            severidad: hipotesis.severidad,
             impacto: "Impacto pendiente de evaluación.".into(),
             evidencias: vec![hipotesis.origen],
         };
@@ -246,6 +314,7 @@ pub fn validar(
                 conclusion,
                 impacto,
                 confianza,
+                severidad,
                 correccion,
             }) => {
                 if conclusion.trim().is_empty()
@@ -260,6 +329,7 @@ pub fn validar(
                 hallazgo.conclusion = conclusion.trim().to_owned();
                 hallazgo.impacto = impacto.trim().to_owned();
                 hallazgo.confianza = *confianza;
+                hallazgo.severidad = severidad.unwrap_or(hipotesis.severidad);
                 hallazgo.validacion = Validacion::Confirmada {
                     id_evidencia: *respaldo,
                 };
@@ -300,6 +370,7 @@ pub fn sintetizar(tarea: &Tarea, revision: &Revision) -> Result<Revision, ErrorA
                 && otro.conclusion == hallazgo.conclusion
                 && otro.impacto == hallazgo.impacto
                 && otro.confianza == hallazgo.confianza
+                && otro.severidad == hallazgo.severidad
                 && (otro.validacion == hallazgo.validacion
                     || matches!(
                         (&otro.validacion, &hallazgo.validacion),

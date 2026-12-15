@@ -97,6 +97,8 @@ impl Almacenamiento {
                 tarea: tarea.id,
                 estado: EstadoTarea::Pendiente,
                 evidencias: Vec::new(),
+                capacidad: tarea.capacidad,
+                operacion: None,
             })
             .collect();
         let registro = RegistroEjecucion {
@@ -145,6 +147,64 @@ impl Almacenamiento {
             })?;
         validar_identidad(&registro, id, &ruta)?;
         Ok(registro)
+    }
+
+    /// Guarda un artefacto de salida (stdout/stderr) bajo
+    /// `ejecuciones/<id>/<nombre>` y devuelve su ruta relativa al directorio
+    /// de ejecuciones.
+    pub fn guardar_artefacto(
+        &self,
+        id: IdEjecucion,
+        nombre: &str,
+        datos: &[u8],
+    ) -> Result<String, ErrorAlmacenamiento> {
+        let directorio = self.directorio.join(id.to_string());
+        fs::create_dir_all(&directorio).map_err(|causa| error_io(&directorio, causa))?;
+        let ruta = directorio.join(nombre);
+        let mut temporal =
+            NamedTempFile::new_in(&directorio).map_err(|causa| error_io(&directorio, causa))?;
+        temporal
+            .write_all(datos)
+            .map_err(|causa| error_io(&ruta, causa))?;
+        temporal
+            .as_file()
+            .sync_all()
+            .map_err(|causa| error_io(&ruta, causa))?;
+        temporal
+            .persist(&ruta)
+            .map_err(|error| error_io(&ruta, error.error))?;
+        Ok(format!("{id}/{nombre}"))
+    }
+
+    /// Prepara la ruta de un archivo de salida para una operación, creando su
+    /// directorio. No crea el archivo si la herramienta aún no lo ha escrito.
+    pub fn preparar_ruta_artefacto(
+        &self,
+        id: IdEjecucion,
+        nombre: &str,
+    ) -> Result<PathBuf, ErrorAlmacenamiento> {
+        let directorio = self.directorio.join(id.to_string());
+        fs::create_dir_all(&directorio).map_err(|causa| error_io(&directorio, causa))?;
+        Ok(directorio.join(nombre))
+    }
+
+    pub fn ruta_artefacto(&self, referencia: &str) -> Result<PathBuf, ErrorAlmacenamiento> {
+        let ruta = Path::new(referencia);
+        if ruta.is_absolute()
+            || ruta
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(ErrorAlmacenamiento::IdentidadInconsistente(
+                ruta.to_path_buf(),
+            ));
+        }
+        Ok(self.directorio.join(ruta))
+    }
+
+    pub fn leer_artefacto(&self, referencia: &str) -> Result<Vec<u8>, ErrorAlmacenamiento> {
+        let ruta = self.ruta_artefacto(referencia)?;
+        fs::read(&ruta).map_err(|causa| error_io(&ruta, causa))
     }
 
     fn ruta_ejecucion(&self, id: IdEjecucion) -> PathBuf {

@@ -125,6 +125,131 @@ pub enum Rol {
     Sintesis,
 }
 
+/// Forma en la que una herramienta del catálogo puede ejecutarse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capacidad {
+    /// Se ejecuta como proceso externo con programa y argumentos separados.
+    Cli,
+    /// Se ejecuta mediante una API HTTP.
+    Api,
+    /// Requiere intervención manual del analista.
+    #[default]
+    Manual,
+    /// Destino de exportación del informe; no es una comprobación.
+    Exportacion,
+    /// Comprobación incluida en el propio binario.
+    Interno,
+}
+
+impl fmt::Display for Capacidad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Cli => "CLI",
+            Self::Api => "API",
+            Self::Manual => "manual",
+            Self::Exportacion => "exportación",
+            Self::Interno => "interno",
+        })
+    }
+}
+
+/// Severidad declarada o estimada de un hallazgo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Severidad {
+    Critica,
+    Alta,
+    Media,
+    Baja,
+    #[default]
+    Informativa,
+}
+
+impl fmt::Display for Severidad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Critica => "Crítica",
+            Self::Alta => "Alta",
+            Self::Media => "Media",
+            Self::Baja => "Baja",
+            Self::Informativa => "Informativa",
+        })
+    }
+}
+
+/// Estado de una operación ejecutada o descartada durante la recolección.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstadoOperacion {
+    Completada,
+    Fallida,
+    TiempoAgotado,
+    Cancelada,
+    Ausente,
+    VersionIncompatible,
+    SalidaVacia,
+    Omitida,
+    Manual,
+    Exportacion,
+}
+
+impl fmt::Display for EstadoOperacion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Completada => "completada",
+            Self::Fallida => "fallida",
+            Self::TiempoAgotado => "tiempo agotado",
+            Self::Cancelada => "cancelada",
+            Self::Ausente => "herramienta ausente",
+            Self::VersionIncompatible => "versión incompatible",
+            Self::SalidaVacia => "sin resultados",
+            Self::Omitida => "omitida",
+            Self::Manual => "intervención manual",
+            Self::Exportacion => "destino de exportación",
+        })
+    }
+}
+
+/// Trazabilidad de una operación del catálogo, incluyendo su ejecución externa.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DetalleOperacion {
+    pub herramienta: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub argumentos: Vec<String>,
+    #[serde(default)]
+    pub inicio: String,
+    #[serde(default)]
+    pub fin: String,
+    #[serde(default)]
+    pub duracion_ms: u64,
+    pub estado: Option<EstadoOperacion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codigo_salida: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archivo_salida: Option<String>,
+    #[serde(default)]
+    pub stdout_bytes: usize,
+    #[serde(default)]
+    pub stderr_bytes: usize,
+    #[serde(default)]
+    pub salida_truncada: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motivo: Option<String>,
+}
+
+/// Consumo de tokens informado por el proveedor de OpenCode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UsoTokensInforme {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 /// Identifica el informe que se va a interpretar y el activo al que se atribuye.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Importacion {
@@ -146,6 +271,12 @@ pub struct Tarea {
     /// En una tarea de recolección, describe el contenido de la fuente autorizada.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub importacion: Option<Importacion>,
+    /// Forma de ejecución prevista de la operación.
+    #[serde(default)]
+    pub capacidad: Capacidad,
+    /// Nota sobre limitaciones o decisiones de la operación.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nota: Option<String>,
     /// Tareas de las que depende esta tarea.
     pub dependencias: Vec<IdTarea>,
     /// Condición que permite dar la tarea por terminada.
@@ -161,6 +292,9 @@ pub struct Plan {
     pub alcance: Alcance,
     /// Tareas que componen el plan.
     pub tareas: Vec<Tarea>,
+    /// `true` si el plan se generó en modo autónomo con el catálogo completo.
+    #[serde(default)]
+    pub autonomo: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +331,12 @@ pub struct ResultadoTarea {
     pub estado: EstadoTarea,
     /// Evidencias producidas antes de terminar, fallar o ser omitida.
     pub evidencias: Vec<IdEvidencia>,
+    /// Capacidad de la tarea (se conserva también para tareas omitidas).
+    #[serde(default)]
+    pub capacidad: Capacidad,
+    /// Detalle de ejecución de la operación, si corresponde.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operacion: Option<DetalleOperacion>,
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +408,9 @@ pub struct Hallazgo {
     pub activo: String,
     /// Nivel de confianza en la conclusión.
     pub confianza: Confianza,
+    /// Severidad estimada o declarada por la fuente.
+    #[serde(default)]
+    pub severidad: Severidad,
     /// Impacto justificado del hallazgo.
     pub impacto: String,
 }
@@ -300,6 +443,14 @@ pub struct Informe {
     pub observaciones: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumen_ia: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uso_ia: Option<UsoTokensInforme>,
+    /// Descripción explícita de lo que realmente se pudo comprobar.
+    #[serde(default)]
+    pub alcance_real: String,
+    /// Activos descubiertos por las herramientas y su decisión de alcance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activos_descubiertos: Vec<String>,
     /// Ejecución que originó el informe.
     pub id_ejecucion: IdEjecucion,
     /// Fecha de generación en formato ISO 8601.

@@ -1,0 +1,139 @@
+# Configuración de herramientas de pentsts.
+# Copia este archivo como `herramientas.toml` en el directorio actual o en el
+# directorio de configuración del usuario (en Windows: %APPDATA%\pentsts\herramientas.toml).
+# Cada herramienta usa programa y argumentos separados (sin shell).
+# Marcadores disponibles: {url}, {host}, {puerto}, {dominio}, {salida}.
+
+[ajustes]
+# Operaciones simultáneas (1..=4). Se recomienda 1 para reducir carga y ruido.
+concurrencia = 1
+# Pausa entre operaciones del mismo trabajador, en milisegundos.
+pausa_entre_operaciones_ms = 250
+
+[herramientas."http-head"]
+habilitada = true
+
+[herramientas."whois-rdap"]
+habilitada = true
+
+[herramientas."whatweb"]
+habilitada = true
+ruta = "whatweb"
+argumentos = ["--log-json=-", "--no-errors", "{url}"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."subfinder"]
+habilitada = true
+ruta = "subfinder"
+argumentos = ["-d", "{host}", "-silent"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."amass"]
+habilitada = true
+ruta = "amass"
+argumentos = ["enum", "-passive", "-d", "{host}"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."httpx"]
+habilitada = true
+ruta = "httpx"
+argumentos = ["-u", "{url}", "-json", "-silent", "-no-color"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."nmap"]
+habilitada = true
+ruta = "nmap"
+argumentos = ["-Pn", "-oG", "-", "{host}"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."testssl.sh"]
+habilitada = true
+ruta = "testssl.sh"
+argumentos = ["--quiet", "--color", "0", "{url}"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."katana"]
+habilitada = true
+ruta = "katana"
+argumentos = ["-u", "{url}", "-silent"]
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."zap-pasivo"]
+habilitada = true
+ruta = "zap-baseline.py"
+argumentos = ["-t", "{url}", "-J", "{salida}"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
+[herramientas."nikto"]
+habilitada = true
+ruta = "nikto"
+argumentos = ["-h", "{url}", "-output", "{salida}", "-Format", "json"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
+[herramientas."nuclei"]
+habilitada = true
+ruta = "nuclei"
+argumentos = ["-u", "{url}", "-jsonl", "-silent", "-no-color"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
+[herramientas."ffuf"]
+habilitada = false
+ruta = "ffuf"
+# Ajusta la lista de palabras antes de habilitar ffuf.
+argumentos = ["-u", "{url}", "-w", "palabras.txt", "-of", "json", "-o", "{salida}", "-s"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
+[herramientas."gobuster"]
+habilitada = false
+ruta = "gobuster"
+# Ajusta la lista de palabras antes de habilitar gobuster.
+argumentos = ["dir", "-u", "{url}", "-w", "palabras.txt", "-q", "-o", "{salida}"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
+[herramientas."zap-activo"]
+habilitada = false
+ruta = "zap-full-scan.py"
+argumentos = ["-t", "{url}", "-J", "{salida}"]
+timeout_segundos = 600
+limite_salida_bytes = 1048576
+
+[herramientas."sqlmap"]
+habilitada = false
+ruta = "sqlmap"
+# Solo se ejecuta si declaras endpoints parametrizados autorizados aquí:
+# endpoints_autorizados = ["https://ejemplo.test/item?id=1"]
+endpoints_autorizados = []
+timeout_segundos = 120
+limite_salida_bytes = 1048576
+
+[herramientas."metasploit"]
+habilitada = false
+ruta = "msfconsole"
+# Lista blanca definida en el código: solo módulos auxiliary/scanner/http/*
+# http_version, title, options y robots_txt.
+modulos = ["auxiliary/scanner/http/http_version", "auxiliary/scanner/http/title"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
+[herramientas."cvss"]
+habilitada = false
+# vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+
+# Capacidades manuales (sin CLI/API automatizable en esta integración):
+# - wappalyzer: sin CLI oficial gratuita; usa WhatWeb por CLI o importa JSON con --manifest.
+# - burp-community: Burp Suite Community carece de CLI/API de escaneo; intervención manual.
+# - burp-repeater: Repeater es interactivo; intervención manual.
+# Destinos de exportación (no son comprobaciones):
+# - dradis, pwndoc: la exportación se realiza fuera de pentsts.

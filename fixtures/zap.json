@@ -1,0 +1,10 @@
+{
+  "site": [
+    {
+      "@name": "http://127.0.0.1:3000",
+      "alerts": [
+        {"pluginid": "10021", "alert": "X-Content-Type-Options Header Missing", "riskcode": "1"}
+      ]
+    }
+  ]
+}

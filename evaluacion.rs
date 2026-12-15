@@ -6,8 +6,8 @@ use std::fmt;
 use crate::agentes::Revision;
 use crate::almacenamiento::RegistroEjecucion;
 use crate::dominio::{
-    EstadoTarea, Evidencia, Hallazgo, IdEvidencia, IdTarea, Informe, ResultadoTarea, Rol,
-    Validacion,
+    Capacidad, EstadoTarea, Evidencia, Hallazgo, IdEvidencia, IdTarea, Informe, ResultadoTarea,
+    Rol, Validacion,
 };
 
 /// Componente identificado por el analista a partir del contexto de despliegue.
@@ -145,15 +145,23 @@ pub fn generar_informe(
     let mut limitaciones = revision.map_or_else(Vec::new, |r| r.limitaciones.clone());
     let mut resultados = Vec::with_capacity(tareas.len());
     let mut completadas = 0;
+    let mut total_automaticas = 0;
     for tarea in &registro.plan.tareas {
+        let automatica = !(registro.plan.autonomo
+            && matches!(tarea.capacidad, Capacidad::Manual | Capacidad::Exportacion));
+        if automatica {
+            total_automaticas += 1;
+        }
         let resultado = resultados_registrados
             .get(&tarea.id)
             .map(|&r| r.clone())
             .unwrap_or_else(|| {
-                limitaciones.push(format!(
-                    "La {} carece de un resultado registrado.",
-                    tarea.id
-                ));
+                if automatica {
+                    limitaciones.push(format!(
+                        "La {} carece de un resultado registrado.",
+                        tarea.id
+                    ));
+                }
                 let mut evidencias_de_tarea: Vec<_> = registro
                     .evidencias
                     .iter()
@@ -165,11 +173,20 @@ pub fn generar_informe(
                     tarea: tarea.id,
                     estado: EstadoTarea::Pendiente,
                     evidencias: evidencias_de_tarea,
+                    capacidad: tarea.capacidad,
+                    operacion: None,
                 }
             });
         match &resultado.estado {
-            EstadoTarea::Completada => completadas += 1,
-            estado => limitaciones.push(format!("{} quedó {}.", tarea.id, estado_en_texto(estado))),
+            EstadoTarea::Completada => {
+                if automatica {
+                    completadas += 1;
+                }
+            }
+            estado if automatica => {
+                limitaciones.push(format!("{} quedó {}.", tarea.id, estado_en_texto(estado)));
+            }
+            _ => {}
         }
         resultados.push(resultado);
     }
@@ -210,10 +227,9 @@ pub fn generar_informe(
     let evaluacion_servidor = evaluar_servidor(&hallazgos, &componentes, &mut limitaciones);
 
     let mut motivos = Vec::new();
-    if completadas != tareas.len() {
+    if completadas != total_automaticas {
         motivos.push(format!(
-            "Se completaron {completadas} de {} tareas",
-            tareas.len()
+            "Se completaron {completadas} de {total_automaticas} tareas automatizables"
         ));
     }
     if rol_revision != Some(Rol::Sintesis) {
@@ -224,6 +240,12 @@ pub fn generar_informe(
     let parcial = (!motivos.is_empty()).then(|| motivos.join(". "));
     let mut limitaciones_vistas = HashSet::new();
     limitaciones.retain(|item| limitaciones_vistas.insert(item.clone()));
+    let alcance_real = describir_alcance_real(&registro.plan.alcance, &resultados, &hallazgos);
+    let activos_descubiertos = limitaciones
+        .iter()
+        .filter_map(|l| l.strip_prefix("Activo descubierto: "))
+        .map(str::to_owned)
+        .collect();
     Ok(Informe {
         observaciones: registro
             .evidencias
@@ -231,6 +253,9 @@ pub fn generar_informe(
             .map(|e| format!("{} · {} · {}", e.id, e.fuente, e.observacion))
             .collect(),
         resumen_ia: None,
+        uso_ia: None,
+        alcance_real,
+        activos_descubiertos,
         id_ejecucion: registro.plan.id_ejecucion,
         fecha: fecha.to_owned(),
         alcance: registro.plan.alcance.clone(),
@@ -241,6 +266,60 @@ pub fn generar_informe(
         correcciones,
         parcial,
     })
+}
+
+fn describir_alcance_real(
+    alcance: &crate::dominio::Alcance,
+    resultados: &[ResultadoTarea],
+    hallazgos: &[Hallazgo],
+) -> String {
+    let total = resultados.len();
+    let completadas = resultados
+        .iter()
+        .filter(|r| r.estado == EstadoTarea::Completada)
+        .count();
+    let omitidas = resultados
+        .iter()
+        .filter(|r| matches!(r.estado, EstadoTarea::Omitida { .. }))
+        .count();
+    let fallidas = resultados
+        .iter()
+        .filter(|r| matches!(r.estado, EstadoTarea::Fallida { .. }))
+        .count();
+    let pendientes = resultados
+        .iter()
+        .filter(|r| matches!(r.estado, EstadoTarea::Pendiente | EstadoTarea::EnCurso))
+        .count();
+    let confirmados = hallazgos
+        .iter()
+        .filter(|h| matches!(h.validacion, Validacion::Confirmada { .. }))
+        .count();
+    let pendientes_hallazgo = hallazgos
+        .iter()
+        .filter(|h| matches!(h.validacion, Validacion::Pendiente { .. }))
+        .count();
+    format!(
+        "Objetivo {}: dominios autorizados [{}], rutas [{}], exclusiones [{}]. \
+         Se planificaron {} tareas: {} completadas, {} fallidas, {} omitidas y {} pendientes. \
+         Hallazgos: {} confirmados y {} pendientes de validación. \
+         Las comprobaciones solo cubren las operaciones ejecutadas; las herramientas manuales, \
+         ausentes o omitidas no forman parte de la cobertura efectiva.",
+        alcance.objetivo,
+        alcance.dominios.join(", "),
+        alcance.rutas.join(", "),
+        if alcance.exclusiones.is_empty() {
+            "ninguna".to_owned()
+        } else {
+            alcance.exclusiones.join(", ")
+        },
+        total,
+        completadas,
+        fallidas,
+        omitidas,
+        pendientes,
+        confirmados,
+        pendientes_hallazgo
+    )
 }
 
 fn buscar_evidencia<'a>(
@@ -329,15 +408,44 @@ pub fn presentar_informe(informe: &Informe) -> String {
             || "Estado: completo".into(),
             |motivo| format!("Estado: parcial. {}", linea(motivo)),
         ),
+        format!("Alcance real: {}", linea(&informe.alcance_real)),
         "\nCobertura".into(),
     ];
     for resultado in &informe.resultados {
-        lineas.push(format!(
-            "- {}: {}. Evidencia: {}.",
+        let mut detalle = format!(
+            "- {} [{}]: {}. Evidencia: {}.",
             resultado.tarea,
+            resultado.capacidad,
             estado_en_texto(&resultado.estado),
             referencias(&resultado.evidencias)
-        ));
+        );
+        if let Some(op) = &resultado.operacion {
+            detalle.push_str(&format!(
+                " Operación {}: {} (herramienta {}, versión {}, duración {} ms, código de salida {}).",
+                op.herramienta,
+                op.estado.map(|e| e.to_string()).unwrap_or_else(|| "sin estado".into()),
+                op.herramienta,
+                op.version.as_deref().unwrap_or("desconocida"),
+                op.duracion_ms,
+                op.codigo_salida.map(|c| c.to_string()).unwrap_or_else(|| "ninguno".into())
+            ));
+            if !op.argumentos.is_empty() {
+                detalle.push_str(&format!(
+                    " Argumentos: {}.",
+                    linea(&op.argumentos.join(" "))
+                ));
+            }
+            if let Some(motivo) = &op.motivo {
+                detalle.push_str(&format!(" Motivo: {}.", linea(motivo)));
+            }
+            if let Some(stdout) = &op.stdout {
+                detalle.push_str(&format!(" stdout: {stdout} ({} bytes).", op.stdout_bytes));
+            }
+            if let Some(stderr) = &op.stderr {
+                detalle.push_str(&format!(" stderr: {stderr} ({} bytes).", op.stderr_bytes));
+            }
+        }
+        lineas.push(detalle);
     }
     if !informe.observaciones.is_empty() {
         lineas.push("\nEvidencias".into());
@@ -356,10 +464,11 @@ pub fn presentar_informe(informe: &Informe) -> String {
             Validacion::Confirmada { id_evidencia } => format!("confirmado por {id_evidencia}"),
         };
         lineas.push(format!(
-            "- {} | {} | {}. Confianza {:?}. Impacto: {}. Evidencia: {}.",
+            "- {} | {} | {}. Severidad {}. Confianza {:?}. Impacto: {}. Evidencia: {}.",
             linea(&hallazgo.activo),
             linea(&hallazgo.conclusion),
             validacion,
+            hallazgo.severidad,
             hallazgo.confianza,
             linea(&hallazgo.impacto),
             referencias(&hallazgo.evidencias)
@@ -388,8 +497,26 @@ pub fn presentar_informe(informe: &Informe) -> String {
             linea(&item.descripcion)
         )
     }));
+    if !informe.activos_descubiertos.is_empty() {
+        lineas.push("\nActivos descubiertos".into());
+        lineas.extend(
+            informe
+                .activos_descubiertos
+                .iter()
+                .map(|a| format!("- {}", linea(a))),
+        );
+    }
     if let Some(texto) = &informe.resumen_ia {
-        lineas.push(format!("Resumen de OpenCode\n{}", linea(texto)));
+        lineas.push(format!(
+            "\nResumen de OpenCode (análisis complementario sujeto a validación)\n{}",
+            linea(texto)
+        ));
+    }
+    if let Some(uso) = informe.uso_ia {
+        lineas.push(format!(
+            "Consumo OpenCode: {} tokens de entrada, {} de salida.",
+            uso.input_tokens, uso.output_tokens
+        ));
     }
     lineas.join("\n")
 }
