@@ -9,3 +9,8 @@ name = "pentsts"
 path = "main.rs"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+url = "2"
+directories = "6"
+keyring = "4"

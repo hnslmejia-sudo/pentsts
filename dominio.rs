@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 // ---------------------------------------------------------------------------
 // 1. Identificadores
 // ---------------------------------------------------------------------------
@@ -98,7 +100,7 @@ impl From<u64> for IdEvidencia {
 // ---------------------------------------------------------------------------
 
 /// Objetivo autorizado y delimitación de la evaluación.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alcance {
     /// URL del objetivo configurado.
     pub objetivo: String,
