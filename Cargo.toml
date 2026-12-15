@@ -2,7 +2,20 @@
 name = "pentsts"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "CLI para evaluar la seguridad web a partir de evidencias"
+authors = ["hans"]
+license = "MIT"
+repository = "https://github.com/hnslmejia-sudo/pentsts"
+readme = "README.md"
+keywords = ["security", "pentest", "cli", "reports"]
+categories = ["command-line-utilities"]
+
+[package.metadata.wix]
+upgrade-guid = "4DC79396-37C8-4E4D-B71E-7018C10D89A7"
+path-guid = "82EB6158-426F-4450-B41E-0D580E8F38CC"
+license = false
+eula = false
 
 [[bin]]
 name = "pentsts"
@@ -16,7 +29,12 @@ toml = "1"
 url = "2"
 directories = "6"
 keyring = "4"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 time = { version = "0.3", features = ["formatting"] }
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

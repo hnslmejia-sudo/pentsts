@@ -6,7 +6,27 @@
 
 ## Instalación
 
-Instala Rust estable con Cargo y abre una terminal en la carpeta del proyecto que contiene `Cargo.toml`. La compilación y el flujo local se verificaron en Windows. [Instalación oficial de Rust](https://rust-lang.org/tools/install/)
+### Binarios precompilados (recomendado)
+
+No necesitas instalar Rust ni compiladores. Descarga el binario de la última versión publicada en [Releases](https://github.com/hnslmejia-sudo/pentsts/releases/latest):
+
+- **Windows:** descarga `pentsts-x86_64-pc-windows-msvc.msi` y ejecútalo, o instala con PowerShell:
+
+  ~~~powershell
+  powershell -ExecutionPolicy Bypass -c "irm https://github.com/hnslmejia-sudo/pentsts/releases/latest/download/pentsts-installer.ps1 | iex"
+  ~~~
+
+- **Linux y macOS:** usa el instalador:
+
+  ~~~sh
+  curl --proto '=https' --tlsv1.2 -LsSf https://github.com/hnslmejia-sudo/pentsts/releases/latest/download/pentsts-installer.sh | sh
+  ~~~
+
+Comprueba la instalación con `pentsts --version` y `pentsts --help`. Si PowerShell no encuentra `pentsts` después de instalarlo, abre una terminal nueva o comprueba que el directorio de instalación esté en `PATH` (en Windows suele ser `%USERPROFILE%\.cargo\bin`).
+
+### Desde el código fuente
+
+Instala Rust estable con Cargo, abre una terminal en la carpeta del proyecto que contiene `Cargo.toml` y compila. La compilación y el flujo local se verificaron en Windows. [Instalación oficial de Rust](https://rust-lang.org/tools/install/)
 
 ~~~powershell
 cargo install --path . --locked
@@ -15,7 +35,7 @@ pentsts --help
 ~~~
 
 Para compilar y ejecutar desde la copia de trabajo, usa `cargo run --locked -- --help`.
-Si PowerShell no encuentra `pentsts` después de instalarlo, comprueba el directorio de instalación de Cargo en `PATH`. La ruta habitual en Windows es `%USERPROFILE%\.cargo\bin`. [Comando cargo install](https://doc.rust-lang.org/cargo/commands/cargo-install.html)
+[Comando cargo install](https://doc.rust-lang.org/cargo/commands/cargo-install.html)
 
 ## Primera revisión
 
@@ -149,3 +169,11 @@ En Windows, la configuración se guarda en `%APPDATA%\pentsts\config.toml` y cad
 | [planificador.rs](planificador.rs), [orquestador.rs](orquestador.rs) | Plan de revisión, dependencias y coordinación de las tres fases. |
 | [herramientas.rs](herramientas.rs), [agentes.rs](agentes.rs) | Importación de evidencia, análisis, validación y síntesis. |
 | [opencode.rs](opencode.rs), [evaluacion.rs](evaluacion.rs) | Adaptador de modelos y generación del informe. |
+
+## Uso responsable
+
+`pentsts` analiza informes locales y no lanza escaneos por sí mismo. Úsalo únicamente sobre activos propios o para los que tengas autorización expresa. El alcance configurado debe reflejar esa autorización.
+
+## Licencia
+
+Este proyecto se distribuye bajo la licencia [MIT](LICENSE).
