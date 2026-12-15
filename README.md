@@ -8,10 +8,22 @@ Con una URL configurada, `pentsts run` hace una petición HTTP HEAD a esa URL. C
 
 No necesitas instalar Rust ni compiladores. Descarga el binario de la última versión publicada en [Releases](https://github.com/hnslmejia-sudo/pentsts/releases/latest):
 
-- **Windows:** descarga `pentsts-x86_64-pc-windows-msvc.msi` y ejecútalo, o instala con PowerShell:
+- **Windows x64, PowerShell 5.1 o posterior.** Descarga `pentsts-x86_64-pc-windows-msvc.msi` desde Releases y ejecútalo, o pega este bloque completo en PowerShell.
 
   ~~~powershell
-  powershell -ExecutionPolicy Bypass -c "irm https://github.com/hnslmejia-sudo/pentsts/releases/latest/download/pentsts-installer.ps1 | iex"
+  & {
+      $ErrorActionPreference = 'Stop'
+      $instalador = Join-Path $env:TEMP ('pentsts-' + [guid]::NewGuid().ToString('N') + '.ps1')
+      try {
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/hnslmejia-sudo/pentsts/releases/latest/download/pentsts-installer.ps1' -OutFile $instalador -ErrorAction Stop
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $instalador
+          if ($LASTEXITCODE -ne 0) { throw "La instalacion fallo con codigo $LASTEXITCODE." }
+      }
+      finally {
+          if (Test-Path -LiteralPath $instalador) { Remove-Item -LiteralPath $instalador }
+      }
+  }
   ~~~
 
 - **Linux y macOS:** usa el instalador:
@@ -21,6 +33,18 @@ No necesitas instalar Rust ni compiladores. Descarga el binario de la última ve
   ~~~
 
 Comprueba la instalación con `pentsts --version` y `pentsts --help`. Si PowerShell no encuentra `pentsts` después de instalarlo, abre una terminal nueva o comprueba que el directorio de instalación esté en `PATH` (en Windows suele ser `%USERPROFILE%\.cargo\bin`).
+
+El bloque descarga el archivo completo y lo ejecuta con `-File`. Si la descarga falla, termina con ese error. Cada intento usa un archivo temporal independiente.
+
+Si ya clonaste el repositorio, también puedes instalar la última versión publicada mediante el script incluido.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+~~~
+
+El script comprueba que la descarga tenga contenido y sintaxis válida, y propaga los errores del instalador. El flujo [Instalacion Windows](.github/workflows/install-windows.yml) comprueba esos casos en PowerShell 5.1 e instala la versión publicada en un directorio temporal para verificar `--version` y `--help`.
+
+Los instaladores descargan la última versión de Releases. Para probar cambios de `main` pendientes de publicación, compila desde el código fuente.
 
 ### Desde el código fuente
 

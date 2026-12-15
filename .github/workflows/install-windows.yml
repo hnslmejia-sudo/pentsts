@@ -1,0 +1,39 @@
+name: Instalacion Windows
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/**', 'README.md', '.github/workflows/install-windows.yml']
+  pull_request:
+    paths: ['scripts/**', 'README.md', '.github/workflows/install-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  instalacion:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pruebas de errores y transporte en PowerShell 5.1
+        shell: powershell
+        run: ./scripts/test-install.ps1
+      - name: Instalar la version publicada en un directorio temporal
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PENTSTS_UNMANAGED_INSTALL = Join-Path $env:RUNNER_TEMP 'pentsts-bin'
+          ./scripts/install.ps1
+          & (Join-Path $env:PENTSTS_UNMANAGED_INSTALL 'pentsts.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo --version' }
+          & (Join-Path $env:PENTSTS_UNMANAGED_INSTALL 'pentsts.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo --help' }
+      - name: Verificar el bloque de instalacion del README
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PENTSTS_UNMANAGED_INSTALL = Join-Path $env:RUNNER_TEMP 'pentsts-readme'
+          $readme = Get-Content -Raw README.md
+          $bloque = [regex]::Match($readme, '(?s)~~~powershell\r?\n(.*?)\r?\n\s*~~~').Groups[1].Value
+          if (!$bloque) { throw 'Falta el bloque de instalacion del README' }
+          & ([scriptblock]::Create($bloque))
+          & (Join-Path $env:PENTSTS_UNMANAGED_INSTALL 'pentsts.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Fallo la instalacion documentada' }
