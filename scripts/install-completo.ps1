@@ -6,7 +6,13 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    $InstallDir = Join-Path $env:LOCALAPPDATA "pentsts\app"
+    if (-not [string]::IsNullOrWhiteSpace($env:PENTSTS_INSTALL_DIR)) {
+        $InstallDir = $env:PENTSTS_INSTALL_DIR
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:PENTSTS_UNMANAGED_INSTALL)) {
+        $InstallDir = $env:PENTSTS_UNMANAGED_INSTALL
+    } else {
+        $InstallDir = Join-Path $env:LOCALAPPDATA "pentsts\app"
+    }
 }
 
 $base = if ($Version -eq "latest") {
