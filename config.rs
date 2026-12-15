@@ -8,11 +8,13 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 use url::Url;
 
 use crate::dominio::Alcance;
@@ -75,6 +77,8 @@ pub enum ErrorConfig {
     EsquemaNoPermitido(String),
     /// La URL no incluye un host.
     HostAusente(String),
+    /// La URL contiene credenciales que no deben guardarse en el TOML.
+    CredencialesEnUrl,
     /// Un campo obligatorio llegó vacío.
     CampoVacio(&'static str),
     /// No se pudo determinar el directorio de configuración del usuario.
@@ -109,6 +113,9 @@ impl fmt::Display for ErrorConfig {
             ),
             ErrorConfig::HostAusente(url) => {
                 write!(f, "La URL `{url}` no incluye un host.")
+            }
+            ErrorConfig::CredencialesEnUrl => {
+                f.write_str("La URL del objetivo debe excluir credenciales.")
             }
             ErrorConfig::CampoVacio(campo) => {
                 write!(f, "El campo `{campo}` no puede estar vacío.")
@@ -183,6 +190,7 @@ pub fn cargar_configuracion() -> Result<Configuracion, ErrorConfig> {
 /// Guarda la configuración persistida.
 pub fn guardar_configuracion(configuracion: &Configuracion) -> Result<(), ErrorConfig> {
     let ruta = ruta_configuracion()?;
+    let _bloqueo = bloquear_configuracion(&ruta)?;
     guardar_configuracion_en(&ruta, configuracion)
 }
 
@@ -193,9 +201,15 @@ pub fn guardar_configuracion(configuracion: &Configuracion) -> Result<(), ErrorC
 /// configuración existente y conserva el modelo que ya estuviera guardado. Si
 /// el archivo existente está dañado, devuelve el error sin modificarlo.
 pub fn guardar_objetivo(url: &str) -> Result<Configuracion, ErrorConfig> {
-    let mut configuracion = cargar_configuracion()?;
-    configuracion.alcance = Some(alcance_desde_url(url)?);
-    guardar_configuracion(&configuracion)?;
+    guardar_objetivo_en(&ruta_configuracion()?, url)
+}
+
+pub(crate) fn guardar_objetivo_en(ruta: &Path, url: &str) -> Result<Configuracion, ErrorConfig> {
+    let alcance = alcance_desde_url(url)?;
+    let _bloqueo = bloquear_configuracion(ruta)?;
+    let mut configuracion = cargar_configuracion_desde(ruta)?;
+    configuracion.alcance = Some(alcance);
+    guardar_configuracion_en(ruta, &configuracion)?;
     Ok(configuracion)
 }
 
@@ -205,6 +219,15 @@ pub fn guardar_objetivo(url: &str) -> Result<Configuracion, ErrorConfig> {
 /// guardado. Si el archivo existente está dañado, devuelve el error sin
 /// modificarlo.
 pub fn guardar_modelo(
+    modelo: &str,
+    variante: &str,
+    api_key: &str,
+) -> Result<Configuracion, ErrorConfig> {
+    guardar_modelo_en(&ruta_configuracion()?, modelo, variante, api_key)
+}
+
+pub(crate) fn guardar_modelo_en(
+    ruta: &Path,
     modelo: &str,
     variante: &str,
     api_key: &str,
@@ -223,13 +246,30 @@ pub fn guardar_modelo(
         return Err(ErrorConfig::CampoVacio("api key"));
     }
 
-    let mut configuracion = cargar_configuracion()?;
-    guardar_api_key(api_key)?;
+    let _bloqueo = bloquear_configuracion(ruta)?;
+    let mut configuracion = cargar_configuracion_desde(ruta)?;
     configuracion.modelo = Some(ConfigModelo {
         modelo: modelo.to_string(),
         variante: variante.to_string(),
     });
-    guardar_configuracion(&configuracion)?;
+    let temporal = preparar_configuracion(ruta, &configuracion)?;
+    let entrada = entrada_credenciales()?;
+    let anterior = match entrada.get_password() {
+        Ok(clave) => Some(clave),
+        Err(keyring::Error::NoEntry) => None,
+        Err(error) => return Err(ErrorConfig::AlmacenCredenciales(error)),
+    };
+    entrada
+        .set_password(api_key)
+        .map_err(ErrorConfig::AlmacenCredenciales)?;
+    if let Err(error) = persistir_configuracion(temporal, ruta) {
+        match anterior {
+            Some(clave) => entrada.set_password(&clave),
+            None => entrada.delete_credential(),
+        }
+        .map_err(ErrorConfig::AlmacenCredenciales)?;
+        return Err(error);
+    }
     Ok(configuracion)
 }
 
@@ -270,6 +310,9 @@ fn alcance_desde_url(url: &str) -> Result<Alcance, ErrorConfig> {
     let analizada =
         Url::parse(url.trim()).map_err(|_| ErrorConfig::UrlInvalida(url.to_string()))?;
 
+    if !analizada.username().is_empty() || analizada.password().is_some() {
+        return Err(ErrorConfig::CredencialesEnUrl);
+    }
     match analizada.scheme() {
         "http" | "https" => {}
         esquema => return Err(ErrorConfig::EsquemaNoPermitido(esquema.to_string())),
@@ -287,7 +330,7 @@ fn alcance_desde_url(url: &str) -> Result<Alcance, ErrorConfig> {
     })
 }
 
-fn cargar_configuracion_desde(ruta: &Path) -> Result<Configuracion, ErrorConfig> {
+pub(crate) fn cargar_configuracion_desde(ruta: &Path) -> Result<Configuracion, ErrorConfig> {
     match fs::read_to_string(ruta) {
         Ok(contenido) => toml::from_str(&contenido).map_err(ErrorConfig::ConfigInvalida),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Configuracion::default()),
@@ -296,20 +339,52 @@ fn cargar_configuracion_desde(ruta: &Path) -> Result<Configuracion, ErrorConfig>
 }
 
 fn guardar_configuracion_en(ruta: &Path, configuracion: &Configuracion) -> Result<(), ErrorConfig> {
-    if let Some(directorio) = ruta.parent() {
-        fs::create_dir_all(directorio).map_err(ErrorConfig::EscribirConfig)?;
-    }
+    persistir_configuracion(preparar_configuracion(ruta, configuracion)?, ruta)
+}
+
+fn preparar_configuracion(
+    ruta: &Path,
+    configuracion: &Configuracion,
+) -> Result<NamedTempFile, ErrorConfig> {
     let contenido = toml::to_string_pretty(configuracion).map_err(ErrorConfig::SerializarConfig)?;
-    fs::write(ruta, contenido).map_err(ErrorConfig::EscribirConfig)
+    let mut temporal = NamedTempFile::new_in(directorio_configuracion(ruta))
+        .map_err(ErrorConfig::EscribirConfig)?;
+    temporal
+        .write_all(contenido.as_bytes())
+        .map_err(ErrorConfig::EscribirConfig)?;
+    temporal
+        .as_file()
+        .sync_all()
+        .map_err(ErrorConfig::EscribirConfig)?;
+    Ok(temporal)
+}
+
+fn bloquear_configuracion(ruta: &Path) -> Result<fs::File, ErrorConfig> {
+    fs::create_dir_all(directorio_configuracion(ruta)).map_err(ErrorConfig::EscribirConfig)?;
+    let archivo = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(ruta.with_extension("toml.lock"))
+        .map_err(ErrorConfig::EscribirConfig)?;
+    archivo.lock().map_err(ErrorConfig::EscribirConfig)?;
+    Ok(archivo)
+}
+
+fn directorio_configuracion(ruta: &Path) -> &Path {
+    ruta.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn persistir_configuracion(temporal: NamedTempFile, ruta: &Path) -> Result<(), ErrorConfig> {
+    temporal
+        .persist(ruta)
+        .map_err(|error| ErrorConfig::EscribirConfig(error.error))?;
+    Ok(())
 }
 
 fn entrada_credenciales() -> Result<Entry, ErrorConfig> {
     Entry::new(SERVICIO_CREDENCIALES, CUENTA_API_KEY).map_err(ErrorConfig::AlmacenCredenciales)
-}
-
-fn guardar_api_key(api_key: &str) -> Result<(), ErrorConfig> {
-    let entrada = entrada_credenciales()?;
-    entrada
-        .set_password(api_key)
-        .map_err(ErrorConfig::AlmacenCredenciales)
 }

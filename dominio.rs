@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------
 
 /// Identificador único de una ejecución de `pentsts`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct IdEjecucion(u64);
 
 impl IdEjecucion {
@@ -40,7 +40,7 @@ impl From<u64> for IdEjecucion {
 }
 
 /// Identificador único de una tarea del plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct IdTarea(u64);
 
 impl IdTarea {
@@ -68,7 +68,7 @@ impl From<u64> for IdTarea {
 }
 
 /// Identificador único de una evidencia del registro común.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct IdEvidencia(u64);
 
 impl IdEvidencia {
@@ -113,7 +113,7 @@ pub struct Alcance {
 }
 
 /// Responsabilidad de un agente dentro de la cadena.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Rol {
     /// Obtiene observaciones del objetivo y de las fuentes autorizadas.
     Recoleccion,
@@ -125,8 +125,15 @@ pub enum Rol {
     Sintesis,
 }
 
+/// Identifica el informe que se va a interpretar y el activo al que se atribuye.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Importacion {
+    pub herramienta: String,
+    pub activo: String,
+}
+
 /// Unidad de trabajo concreta del plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tarea {
     /// Identificador de la tarea dentro del plan.
     pub id: IdTarea,
@@ -136,6 +143,9 @@ pub struct Tarea {
     pub rol: Rol,
     /// Fuentes autorizadas para esta tarea.
     pub fuentes_permitidas: Vec<String>,
+    /// En una tarea de recolección, describe el contenido de la fuente autorizada.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importacion: Option<Importacion>,
     /// Tareas de las que depende esta tarea.
     pub dependencias: Vec<IdTarea>,
     /// Condición que permite dar la tarea por terminada.
@@ -143,7 +153,7 @@ pub struct Tarea {
 }
 
 /// Plan trazable producido por la fase 1.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     /// Ejecución a la que pertenece el plan.
     pub id_ejecucion: IdEjecucion,
@@ -158,7 +168,7 @@ pub struct Plan {
 // ---------------------------------------------------------------------------
 
 /// Estado de una tarea durante la ejecución.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EstadoTarea {
     /// Aún no ha empezado.
     Pendiente,
@@ -179,7 +189,7 @@ pub enum EstadoTarea {
 }
 
 /// Resultado de ejecutar una tarea, con la evidencia obtenida aunque haya fallado.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultadoTarea {
     /// Tarea a la que corresponde el resultado.
     pub tarea: IdTarea,
@@ -194,7 +204,7 @@ pub struct ResultadoTarea {
 // ---------------------------------------------------------------------------
 
 /// Observación registrada por un agente sobre el objetivo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidencia {
     /// Identificador único de la evidencia.
     pub id: IdEvidencia,
@@ -217,7 +227,7 @@ pub struct Evidencia {
 // ---------------------------------------------------------------------------
 
 /// Estado de validación de una hipótesis.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Validacion {
     /// Falta información para concluir.
     Pendiente {
@@ -237,7 +247,7 @@ pub enum Validacion {
 }
 
 /// Grado de confianza en un hallazgo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Confianza {
     Baja,
     Media,
@@ -245,10 +255,13 @@ pub enum Confianza {
 }
 
 /// Conclusión de seguridad sustentada en la validación de una hipótesis.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hallazgo {
     /// Resultado de validar la hipótesis.
     pub validacion: Validacion,
+    /// Observaciones relacionadas y, cuando corresponde, evidencia de respaldo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidencias: Vec<IdEvidencia>,
     /// Conclusión de seguridad formulada.
     pub conclusion: String,
     /// Activo afectado por el hallazgo.
@@ -264,7 +277,7 @@ pub struct Hallazgo {
 // ---------------------------------------------------------------------------
 
 /// Prioridad de una corrección propuesta.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Prioridad {
     Baja,
     Media,
@@ -272,7 +285,7 @@ pub enum Prioridad {
 }
 
 /// Corrección priorizada incluida en el informe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Correccion {
     /// Prioridad de la corrección.
     pub prioridad: Prioridad,
@@ -281,7 +294,7 @@ pub struct Correccion {
 }
 
 /// Resultado final de una ejecución.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Informe {
     /// Ejecución que originó el informe.
     pub id_ejecucion: IdEjecucion,

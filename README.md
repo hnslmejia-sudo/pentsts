@@ -1,129 +1,151 @@
 # pentsts
 
-`pentsts` es el nombre provisional de una herramienta de línea de comandos en Rust para coordinar agentes que evalúen la seguridad de una web propia o autorizada. Una ejecución organiza el trabajo, reúne evidencia, valida los hallazgos y genera un informe sobre la aplicación y la posible exposición del servidor.
+`pentsts` es una CLI en Rust para revisar la seguridad de una web a partir de **informes locales ya generados**. Valida las fuentes contra el alcance configurado, resume sus observaciones y guarda un informe con cobertura, evidencias, hallazgos y correcciones.
 
-Este documento define el funcionamiento previsto del proyecto. El repositorio está en etapa de diseño y los comandos descritos representan la interfaz propuesta. La implementación de la CLI, la integración con OpenCode y el catálogo de herramientas quedan pendientes.
+`pentsts run` abre los archivos seleccionados en un manifiesto TOML. La URL configurada identifica el objetivo y delimita la revisión.
 
-## Experiencia de uso
+## Instalación
 
-El objetivo es que el usuario clone el repositorio, instale el binario, configure su modelo y su objetivo una vez, y ejecute `pentsts run` para iniciar el flujo completo.
+Instala Rust estable con Cargo y abre una terminal en la carpeta del proyecto que contiene `Cargo.toml`. La compilación y el flujo local se verificaron en Windows. [Instalación oficial de Rust](https://rust-lang.org/tools/install/)
 
-| Momento | Acción prevista | Resultado |
-| --- | --- | --- |
-| Preparación | Clonar el repositorio e instalar la CLI | El comando `pentsts` queda disponible en la terminal. |
-| Configuración del modelo | `pentsts config model <modelo> --variant <variante>` | La CLI solicita la API key mediante entrada oculta, valida la selección y guarda la configuración. |
-| Configuración del objetivo | `pentsts config target <url>` | La CLI registra la web y permite definir los dominios y rutas autorizados. |
-| Ejecución | `pentsts run` | Se ejecutan las tres fases y se muestra el progreso. |
-| Entrega | Consultar el informe generado | El usuario obtiene hallazgos, evidencia, cobertura y correcciones priorizadas. |
+~~~powershell
+cargo install --path . --locked
+pentsts --version
+pentsts --help
+~~~
 
-El método concreto de instalación se definirá con la implementación. La experiencia deberá identificar las dependencias necesarias y explicar cómo resolver cualquier requisito pendiente antes de iniciar una evaluación.
+Para compilar y ejecutar desde la copia de trabajo, usa `cargo run --locked -- --help`.
+Si PowerShell no encuentra `pentsts` después de instalarlo, comprueba el directorio de instalación de Cargo en `PATH`. La ruta habitual en Windows es `%USERPROFILE%\.cargo\bin`. [Comando cargo install](https://doc.rust-lang.org/cargo/commands/cargo-install.html)
 
-La API key se introduce de forma interactiva para evitar que aparezca en el historial de comandos. El almacenamiento de credenciales deberá utilizar un mecanismo adecuado al sistema operativo, y los informes y registros deberán ocultar los secretos.
+## Primera revisión
 
-## Flujo completo
+El ejemplo usa un informe sintético. Crea los dos archivos en una carpeta de trabajo y ejecuta los comandos desde esa carpeta.
 
-```mermaid
-flowchart TD
-    A[Usuario ejecuta pentsts run] --> B[Comprobar configuración y alcance]
-    B --> C[Fase 1 · Planificador y orquestador]
-    C --> D[Fase 2 · Cadena de agentes]
-    D --> E[Fase 3 · Evaluación de exposición del servidor]
-    E --> F[Informe y evidencia]
-    D --> G[Actualizar tareas con nueva evidencia]
-    G --> C
-```
+1. Guarda el objetivo.
 
-El orquestador mantiene el control durante toda la ejecución. La planificación puede ajustarse si aparece información nueva, siempre dentro del alcance y de los límites configurados. Cada ejecución debe terminar con un estado explícito y un informe, incluso cuando algunas comprobaciones queden incompletas.
+   ~~~powershell
+   pentsts config target http://127.0.0.1:3000
+   ~~~
 
-## Fase 1. Planificador y orquestador
+2. Crea `httpx.txt` con esta observación de ejemplo.
 
-Esta fase convierte el objetivo configurado en un conjunto de tareas concretas.
+   ~~~text
+   http://127.0.0.1:3000/ [200]
+   ~~~
 
-Recibe la URL, los activos autorizados, las exclusiones y el contexto que el usuario haya aportado. Ese contexto puede incluir arquitectura, documentación, código o configuraciones de despliegue cuando estén disponibles.
+3. Crea `informes.toml` con la referencia al archivo.
 
-El planificador determina qué revisiones corresponden a la información disponible. Para cada tarea define el propósito, las entradas, el agente responsable, las herramientas permitidas, las dependencias y la evidencia necesaria para evaluar el resultado.
+   ~~~toml
+   [[informes]]
+   herramienta = "httpx"
+   ruta = "httpx.txt"
+   ~~~
 
-El orquestador administra la ejecución del plan. Decide qué tareas están listas, inicia los agentes, recibe sus resultados y controla los límites de tiempo, solicitudes, concurrencia y consumo del modelo. Los valores concretos de esos límites se definirán durante la implementación.
+4. Ejecuta la revisión.
 
-La salida de esta fase es un plan trazable. Debe permitir saber qué se revisará, por qué se revisará y qué condiciones permiten dar por terminada cada tarea.
+   ~~~powershell
+   pentsts run
+   ~~~
 
-## Fase 2. Cadena de agentes
+El resultado esperado es un informe completo con una evidencia del estado HTTP `200` y sin hallazgos confirmados. La observación por sí sola deja indeterminada la exposición del servidor de origen.
 
-Los agentes trabajan sobre tareas delimitadas y comparten resultados mediante un registro de evidencia común. La cadena expresa dependencias entre tareas. Las tareas independientes podrán ejecutarse en paralelo bajo el control del orquestador.
+## Comandos
 
-Se proponen inicialmente los siguientes roles.
-
-| Rol | Responsabilidad | Resultado esperado |
-| --- | --- | --- |
-| Recolección | Obtener observaciones del objetivo y de las fuentes autorizadas | Evidencia con origen, activo y momento de obtención. |
-| Análisis | Interpretar las observaciones y formular posibles problemas de seguridad | Hipótesis vinculadas a evidencia y comprobaciones pendientes. |
-| Validación | Comprobar si la evidencia respalda cada hipótesis | Un resultado confirmado, descartado o pendiente, con su justificación. |
-| Síntesis | Agrupar resultados relacionados y explicar su impacto | Hallazgos coherentes, sin duplicados y con correcciones propuestas. |
-
-Estos roles describen responsabilidades y pueden concretarse en varios agentes especializados cuando se defina el catálogo de comprobaciones. El número de agentes dependerá del plan de cada ejecución.
-
-Cada agente recibe su tarea, el contexto relevante y las herramientas que necesita. Devuelve un resultado estructurado que incluya el estado de la tarea, la evidencia obtenida, sus conclusiones y cualquier limitación encontrada.
-
-El contenido recuperado de la web se procesa como datos del objetivo. Los permisos y las decisiones de ejecución se mantienen en el orquestador para que una página o una respuesta del servidor carezca de capacidad para modificar el alcance de la evaluación.
-
-## Fase 3. Evaluación de exposición del servidor
-
-Esta fase desarrolla la idea de una posible ruta de intrusión al servidor mediante el análisis de los hallazgos y sus relaciones. Su pregunta central es qué evidencia permite concluir que la aplicación podría exponer el servidor o sus recursos.
-
-Recibe los resultados validados de la fase anterior y los contrasta con la arquitectura y la configuración disponibles. Describe las condiciones observadas, las relaciones entre los hallazgos, el impacto que se puede sostener y los puntos que requieren información adicional.
-
-Cada relación propuesta entre hallazgos debe indicar su evidencia y sus supuestos. Una observación en un componente intermedio, como un CDN o un proxy, debe atribuirse a ese componente según lo que pueda demostrarse. La evaluación del servidor de origen necesita evidencia que permita identificarlo.
-
-Si la evidencia resulta insuficiente, el resultado debe expresar esa limitación. La fase termina cuando entrega una evaluación sustentada o documenta los datos que faltan para completarla.
-
-El producto de esta fase es una explicación de la posible exposición del servidor, acompañada de prioridades de corrección y condiciones de validación. Las comprobaciones concretas y su profundidad se definirán junto con las herramientas autorizadas para los agentes.
-
-## Responsabilidades de Rust, OpenCode y las herramientas
-
-| Componente | Responsabilidad prevista |
+| Comando | Qué hace |
 | --- | --- |
-| CLI en Rust | Gestionar comandos, configuración, alcance, ejecución, estado, credenciales y archivos de salida. |
-| Orquestador | Coordinar las fases, asignar tareas y aplicar permisos y límites. |
-| Integración con OpenCode | Proporcionar al flujo el acceso al modelo configurado y gestionar errores de autenticación o disponibilidad. |
-| Modelo | Proponer el plan, interpretar evidencia y redactar conclusiones dentro de las tareas asignadas. |
-| Herramientas | Ejecutar comprobaciones concretas y devolver resultados observables. |
-| Registro de evidencia | Conservar las observaciones y sus referencias para sustentar los hallazgos. |
+| `pentsts config target <url>` | Guarda una URL HTTP o HTTPS y establece como alcance inicial su host exacto y la ruta raíz `/`. |
+| `pentsts config model <modelo> --variant <variante>` | Solicita la clave mediante entrada oculta en la terminal, consulta el catálogo de OpenCode Console y valida la selección antes de guardarla. Acepta `proveedor/modelo` o solo el ID para el proveedor `opencode`. Usa `--variant default` para la configuración predeterminada del modelo. |
+| `pentsts run` | Carga el objetivo guardado, revisa `informes.toml` en el directorio actual, presenta el resultado y guarda la ejecución. |
+| `pentsts run --manifest <archivo.toml> --max-muestra <n>` | Selecciona otro manifiesto y limita los extractos incluidos en el resumen de cada fuente. El valor predeterminado es `5`. Con `0`, los informes que contienen observaciones conservan el conteo y el análisis registra que falta el extracto. |
 
-La configuración del modelo contempla la API key de OpenCode, el identificador del proveedor y modelo, y su variante. El proyecto conserva la referencia a «OpenCode v2» como requisito por precisar. Antes de implementar la integración se deberá identificar la interfaz exacta, su autenticación y la forma de seleccionar modelos y variantes.
+El TOML guarda el modelo y la variante. La clave se conserva en el almacén de credenciales del sistema. La revisión local solo requiere configurar el objetivo. El adaptador de OpenCode admite Chat Completions y Responses para resumir observaciones. Su uso dentro de `run` y la validación con una cuenta real quedan pendientes. [Catálogo de OpenCode Console](https://opencode.ai/docs/console/api/models) · [API de inferencia](https://opencode.ai/docs/console/api/inference)
 
-El catálogo de herramientas se definirá en una etapa posterior. Para cada integración se documentarán su propósito, entradas, salidas, permisos, dependencias y límites de ejecución. La CLI comprobará su disponibilidad antes de programar tareas que la requieran.
+## Manifiesto de informes
 
-Como propuesta inicial, los agentes se ejecutarán localmente desde la CLI. El despliegue en infraestructura remota queda como una decisión pendiente de producto.
+Agrega una sección `[[informes]]` por cada fuente local.
 
-## Estado de ejecución y manejo de fallos
+| Campo | Uso |
+| --- | --- |
+| `herramienta` | Clave del catálogo de importación. |
+| `ruta` | Ruta absoluta o relativa a la carpeta donde está el manifiesto. |
+| `referencia` | Identificador opcional de la fuente. Si se omite, se usa el valor de `ruta`. Si repites una referencia, debe apuntar al mismo archivo. |
+| `activo` | Activo al que corresponden las observaciones. Por defecto se usa la URL guardada. Para informes de registro de dominios o de Nmap, indica el dominio o la IP que aparece en el informe y verifica que esté dentro del alcance. |
 
-Cada ejecución tendrá un identificador y cada tarea conservará su estado. Los estados previstos son pendiente, en ejecución, completada, fallida y omitida con motivo registrado.
+La validación deja pendientes las hipótesis que carecen de una decisión del analista. Puedes añadir secciones `[[revisiones]]` para confirmar con evidencia de respaldo o descartar con un motivo. Las secciones `[[atribuciones]]` vinculan evidencias con un componente del despliegue.
 
-Si falla una herramienta o una llamada al modelo, el orquestador debe registrar qué ocurrió y conservar la evidencia ya obtenida. Los reintentos deben ser acotados y considerar si repetir la operación puede producir efectos adicionales.
+Este ejemplo supone que la tarea de importación `2` produjo la evidencia `2`. Cada tarea de recolección usa su número como identificador de evidencia. Las recolecciones se ordenan según el catálogo, por lo que conviene verificar los IDs del plan antes de asociar una decisión.
 
-Una interrupción debe detener el trabajo de forma controlada y guardar un resultado parcial. Los registros deberán permitir distinguir una comprobación que terminó sin hallazgos de otra que quedó pendiente o falló.
+~~~toml
+[[revisiones]]
+origen = 2
+decision = { tipo = "confirmar", respaldo = 2, conclusion = "Falta el control en la respuesta revisada", impacto = "El informe documenta el control ausente", confianza = "Media", correccion = { prioridad = "Alta", descripcion = "Aplicar el control y revisar la respuesta" } }
 
-## Informe final
+[[atribuciones]]
+evidencia = 2
+componente = "proxy_o_cdn"
+~~~
 
-Cada ejecución entrega un informe legible y conserva resultados estructurados para facilitar su consulta posterior. Los formatos y las rutas definitivas se concretarán con la CLI.
+Para descartar una hipótesis, usa una decisión con `tipo = "descartar"` y `motivo`. Los valores de `componente` son `aplicacion_publica`, `proxy_o_cdn` y `servidor_de_origen`. Para `confianza` y `prioridad` se aceptan `Baja`, `Media` y `Alta`.
 
-El informe deberá contener lo siguiente.
+## Catálogo de importación
 
-- Objetivo, alcance autorizado, fecha e identificador de ejecución.
-- Cobertura de las comprobaciones realizadas y tareas incompletas.
-- Hallazgos con activo afectado, evidencia, nivel de confianza e impacto justificado.
-- Evaluación de la posible exposición del servidor y supuestos pendientes.
-- Correcciones priorizadas según el impacto observado.
-- Limitaciones y fallos que afectaron las conclusiones.
+| Clave | Entrada admitida |
+| --- | --- |
+| `whois-rdap` | JSON de RDAP con `ldhName` o texto de WHOIS con un campo `Domain Name`. |
+| `wappalyzer` | JSON con una lista de sitios y sus tecnologías. |
+| `whatweb` | JSON de revisión manual. |
+| `subfinder`, `amass` | Texto con un dominio por línea. |
+| `httpx` | Texto con URL y código HTTP entre corchetes, o JSONL con `url` y `status_code`. |
+| `nmap` | Archivo `.gnmap` terminado o JSON de revisión manual. El resumen de `.gnmap` incluye el estado informado y el conteo de puertos abiertos. |
+| `testssl.sh` | JSON de revisión manual. |
+| `katana` | Texto con una URL por línea o JSON de revisión manual. El resumen del texto incluye el conteo de rutas únicas. |
+| `burp-community` | JSON de revisión manual. |
+| `zap-pasivo` | Informe JSON tradicional de ZAP. |
+| `nikto` | JSON de revisión manual. |
+| `nuclei` | Resultado en texto o JSONL. |
+| `ffuf` | JSON de resultados. |
+| `gobuster` | JSON de revisión manual. |
+| `zap-activo` | Informe JSON tradicional de ZAP generado fuera de `pentsts`. |
+| `burp-repeater`, `sqlmap`, `metasploit`, `cvss` | JSON de revisión manual. En `cvss` puedes registrar una puntuación calculada externamente. |
+| `dradis`, `pwndoc` | Destinos previstos para informes. La exportación queda pendiente. |
 
-Un hallazgo debe poder rastrearse hasta la tarea y la evidencia que lo originaron. Las conclusiones deben reflejar lo que se comprobó durante esa ejecución.
+El JSON de revisión manual contiene la clave de la herramienta y las observaciones redactadas por el analista.
 
-## Decisiones actuales y pendientes
+~~~json
+{
+  "herramienta": "testssl.sh",
+  "observaciones": [
+    {
+      "activo": "https://ejemplo.invalid/",
+      "resumen": "El analista revisó la configuración TLS del servicio."
+    }
+  ]
+}
+~~~
 
-Se han definido Rust como lenguaje, una interfaz CLI, la configuración persistente del modelo y del objetivo, el comando `run` y el flujo de tres fases. La integración prevista utilizará una API key de OpenCode.
+## Flujo e informe final
 
-Se proponen `pentsts` como nombre del binario, la ejecución local de agentes y la entrada oculta para la API key. Estas propuestas podrán ajustarse antes de implementar.
+~~~mermaid
+flowchart LR
+    A[Manifiesto y alcance] --> B[Planificación]
+    B --> C[Recolección, análisis, validación y síntesis]
+    C --> D[Evaluación y guardado del informe]
+~~~
 
-Quedan por definir la interfaz concreta de OpenCode v2, el catálogo de herramientas, la profundidad de las comprobaciones, los sistemas operativos soportados, el método de instalación y los formatos finales de configuración e informe.
+1. **Planificación.** El planificador comprueba el alcance y las exclusiones, asigna una tarea a cada fuente y registra las dependencias.
+2. **Cadena de agentes.** Recolección lee los informes del plan. Análisis formula hipótesis a partir de las observaciones disponibles. Validación aplica las decisiones con respaldo y síntesis reúne hallazgos equivalentes, sus referencias y las correcciones. El orquestador guarda el avance antes y después de cada tarea. Si falta un archivo o es ilegible, registra la causa y continúa con las fuentes disponibles.
+3. **Evaluación.** El evaluador comprueba las referencias, ordena las correcciones y presenta la cobertura. La atribución a un componente necesita evidencia documentada. Si la evidencia solo respalda una atribución al proxy, el informe deja indeterminada la exposición del servidor de origen.
 
-La primera versión estará lista cuando, después de instalar y configurar la CLI, `pentsts run` pueda completar las tres fases sobre un objetivo autorizado y entregar un informe cuyos hallazgos se puedan rastrear hasta evidencia verificable.
+En Windows, la configuración se guarda en `%APPDATA%\pentsts\config.toml` y cada ejecución en `%LOCALAPPDATA%\pentsts\ejecuciones\ejecucion-<id>.json`. El JSON conserva el plan, el estado de las tareas, las evidencias, los hallazgos y el informe. La terminal muestra el informe en texto. [Directorios de usuario en Windows](https://docs.rs/directories/latest/directories/struct.BaseDirs.html)
+
+`run` devuelve el código `0` si logra generar y guardar el informe, incluso si es parcial. Para verificar la cobertura en una automatización, consulta `informe.parcial` en el JSON. Los errores de ejecución devuelven `1` y los errores de argumentos, `2`. Ante un cierre abrupto, se conserva el último avance guardado.
+
+## Organización del código
+
+| Archivos | Responsabilidad |
+| --- | --- |
+| [Cargo.toml](Cargo.toml), [main.rs](main.rs), [cli.rs](cli.rs) | Manifiesto del paquete, punto de entrada y comandos. |
+| [config.rs](config.rs), [dominio.rs](dominio.rs), [almacenamiento.rs](almacenamiento.rs) | Configuración, tipos compartidos y persistencia de ejecuciones. |
+| [planificador.rs](planificador.rs), [orquestador.rs](orquestador.rs) | Plan de revisión, dependencias y coordinación de las tres fases. |
+| [herramientas.rs](herramientas.rs), [agentes.rs](agentes.rs) | Importación de evidencia, análisis, validación y síntesis. |
+| [opencode.rs](opencode.rs), [evaluacion.rs](evaluacion.rs) | Adaptador de modelos y generación del informe. |

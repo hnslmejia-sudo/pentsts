@@ -1,0 +1,538 @@
+//! Catálogo de fuentes de evidencia. El orquestador abre el archivo elegido por el
+//! usuario y conserva la asociación entre herramienta, referencia y contenido.
+//! Los agentes reciben observaciones de un activo concreto.
+
+use crate::dominio::{Evidencia, IdEvidencia, Tarea};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::io::{self, Read};
+use url::Url;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Formato {
+    WhoisRdap,
+    Wappalyzer,
+    DominiosPorLinea,
+    Httpx,
+    Nmap,
+    Katana,
+    Nuclei,
+    FfufJson,
+    ZapJson,
+    RevisionJson,
+    EntregaDeInforme,
+}
+
+/// Herramientas en el orden de revisión acordado, incluidos los destinos de informes.
+pub const CATALOGO: &[(&str, Formato)] = &[
+    ("whois-rdap", Formato::WhoisRdap),
+    ("wappalyzer", Formato::Wappalyzer),
+    ("whatweb", Formato::RevisionJson),
+    ("subfinder", Formato::DominiosPorLinea),
+    ("amass", Formato::DominiosPorLinea),
+    ("httpx", Formato::Httpx),
+    ("nmap", Formato::Nmap),
+    ("testssl.sh", Formato::RevisionJson),
+    ("katana", Formato::Katana),
+    ("burp-community", Formato::RevisionJson),
+    ("zap-pasivo", Formato::ZapJson),
+    ("nikto", Formato::RevisionJson),
+    ("nuclei", Formato::Nuclei),
+    ("ffuf", Formato::FfufJson),
+    ("gobuster", Formato::RevisionJson),
+    ("zap-activo", Formato::ZapJson),
+    ("burp-repeater", Formato::RevisionJson),
+    ("sqlmap", Formato::RevisionJson),
+    ("metasploit", Formato::RevisionJson),
+    ("cvss", Formato::RevisionJson),
+    ("dradis", Formato::EntregaDeInforme),
+    ("pwndoc", Formato::EntregaDeInforme),
+];
+
+/// La referencia identifica el archivo autorizado en Tarea::fuentes_permitidas.
+pub struct FuenteLocal<'a, R> {
+    pub herramienta: &'a str,
+    pub referencia: &'a str,
+    pub contenido: R,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResumenFuente {
+    pub evidencia: Evidencia,
+    pub observaciones_unicas: usize,
+    pub incluidas: usize,
+}
+
+/// El llamador asigna el ID, la fecha y el activo autorizado. El límite solo
+/// afecta a la muestra. El conteo se calcula sobre todo el archivo.
+pub fn importar<R: Read>(
+    tarea: &Tarea,
+    fuente: FuenteLocal<'_, R>,
+    activo: &str,
+    id: IdEvidencia,
+    fecha: &str,
+    max_muestra: usize,
+) -> io::Result<ResumenFuente> {
+    if !tarea
+        .fuentes_permitidas
+        .iter()
+        .any(|f| f == fuente.referencia)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Fuente fuera de la tarea",
+        ));
+    }
+    let formato = CATALOGO
+        .iter()
+        .find(|(clave, _)| *clave == fuente.herramienta)
+        .map(|(_, formato)| *formato)
+        .ok_or_else(|| invalido("Herramienta desconocida"))?;
+    if formato == Formato::EntregaDeInforme {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Destino de informes",
+        ));
+    }
+    if [activo, fecha, fuente.referencia]
+        .iter()
+        .any(|s| s.trim().is_empty())
+    {
+        return Err(invalido("Falta el activo, la fecha o la referencia"));
+    }
+    let mut contenido = String::new();
+    let mut lector = fuente.contenido;
+    lector.read_to_string(&mut contenido)?;
+    let contenido = contenido.trim_start_matches('\u{feff}').trim();
+    if contenido.is_empty() {
+        return Err(invalido("Archivo vacío"));
+    }
+    let observaciones = leer_observaciones(formato, contenido, activo, fuente.herramienta)?;
+    let muestra: Vec<_> = observaciones
+        .iter()
+        .take(max_muestra)
+        .map(|texto| {
+            // Mantener una sola línea por observación y acotar el texto enviado al modelo.
+            let mut caracteres = texto.chars().map(|c| if c.is_control() { ' ' } else { c });
+            let mut extracto: String = caracteres.by_ref().take(200).collect();
+            if caracteres.next().is_some() {
+                extracto.push('…');
+            }
+            extracto
+        })
+        .collect();
+    let observacion = if muestra.is_empty() {
+        format!(
+            "Observaciones en el archivo para el activo indicado: {}.",
+            observaciones.len()
+        )
+    } else {
+        format!(
+            "Observaciones únicas: {}. Muestra: {}",
+            observaciones.len(),
+            muestra.join(" | ")
+        )
+    };
+    Ok(ResumenFuente {
+        observaciones_unicas: observaciones.len(),
+        incluidas: muestra.len(),
+        evidencia: Evidencia {
+            id,
+            tarea_origen: tarea.id,
+            activo: activo.to_owned(),
+            fuente: fuente.herramienta.to_owned(),
+            fecha: fecha.to_owned(),
+            observacion,
+            referencia: fuente.referencia.to_owned(),
+        },
+    })
+}
+
+fn invalido(mensaje: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, mensaje.into())
+}
+
+#[derive(Deserialize)]
+struct DominioRdap {
+    #[serde(rename = "ldhName")]
+    dominio: String,
+    #[serde(default)]
+    status: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SitioWappalyzer {
+    url: String,
+    technologies: Vec<Tecnologia>,
+}
+
+#[derive(Deserialize)]
+struct Tecnologia {
+    name: String,
+    #[serde(default)]
+    versions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ServicioHttp {
+    url: String,
+    status_code: u16,
+}
+
+#[derive(Deserialize)]
+struct CoincidenciaNuclei {
+    #[serde(rename = "template-id")]
+    plantilla: String,
+    #[serde(rename = "matched-at")]
+    activo: String,
+    info: InfoPlantilla,
+}
+
+#[derive(Deserialize)]
+struct InfoPlantilla {
+    severity: String,
+}
+
+#[derive(Deserialize)]
+struct InformeFfuf {
+    results: Vec<ResultadoFfuf>,
+}
+
+#[derive(Deserialize)]
+struct ResultadoFfuf {
+    url: String,
+    status: u16,
+    length: u64,
+}
+
+#[derive(Deserialize)]
+struct InformeZap {
+    site: Vec<SitioZap>,
+}
+
+#[derive(Deserialize)]
+struct SitioZap {
+    #[serde(rename = "@name")]
+    nombre: String,
+    alerts: Vec<AlertaZap>,
+}
+
+#[derive(Deserialize)]
+struct AlertaZap {
+    pluginid: String,
+    alert: String,
+    riskcode: String,
+}
+
+/// Formato propio para revisiones aportadas por el analista:
+/// {"herramienta":"nmap","observaciones":[{"activo":"example.org","resumen":"..."}]}
+#[derive(Deserialize)]
+struct Revision {
+    herramienta: String,
+    observaciones: Vec<Observacion>,
+}
+
+#[derive(Deserialize)]
+struct Observacion {
+    activo: String,
+    resumen: String,
+}
+
+fn json<'a, T: Deserialize<'a>>(contenido: &'a str) -> io::Result<T> {
+    serde_json::from_str(contenido)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn es_dominio(nombre: &str) -> bool {
+    let nombre = nombre.strip_suffix('.').unwrap_or(nombre);
+    !nombre.is_empty()
+        && nombre.len() <= 253
+        && nombre.split('.').all(|etiqueta| {
+            !etiqueta.is_empty()
+                && etiqueta.len() <= 63
+                && !etiqueta.starts_with('-')
+                && !etiqueta.ends_with('-')
+                && etiqueta
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+fn mismo_dominio(a: &str, b: &str) -> bool {
+    a.trim_end_matches('.')
+        .eq_ignore_ascii_case(b.trim_end_matches('.'))
+}
+
+/// Para informes con rutas, limita el resumen al mismo origen y subárbol HTTP.
+fn pertenece_al_activo(url: &str, activo: &str) -> bool {
+    if url == activo {
+        return true;
+    }
+    let (Ok(url), Ok(activo)) = (Url::parse(url), Url::parse(activo)) else {
+        return false;
+    };
+    let base = activo.path().trim_end_matches('/');
+    matches!(activo.scheme(), "http" | "https")
+        && url.origin() == activo.origin()
+        && (url.path() == base
+            || url
+                .path()
+                .strip_prefix(base)
+                .is_some_and(|path| path.starts_with('/')))
+        && activo
+            .query()
+            .is_none_or(|query| url.query() == Some(query))
+}
+
+fn campo_entre_corchetes(linea: &str) -> Option<(&str, &str)> {
+    let (campo, resto) = linea.trim_start().strip_prefix('[')?.split_once(']')?;
+    Some((campo, resto.trim_start()))
+}
+
+fn leer_whois(contenido: &str, activo: &str) -> io::Result<BTreeSet<String>> {
+    let mut contiene_dominio = false;
+    let mut coincide = false;
+    let mut salida = BTreeSet::new();
+    for (clave, valor) in contenido.lines().filter_map(|linea| linea.split_once(':')) {
+        let valor = valor.trim();
+        if clave.trim().eq_ignore_ascii_case("domain name") {
+            contiene_dominio = true;
+            coincide = mismo_dominio(valor, activo);
+            if coincide {
+                salida.insert(format!(
+                    "Dominio registrado: {}",
+                    valor.to_ascii_lowercase()
+                ));
+            }
+        } else if coincide && clave.trim().eq_ignore_ascii_case("domain status") {
+            if let Some(estado) = valor.split_whitespace().next() {
+                salida.insert(format!("Estado WHOIS: {estado}"));
+            }
+        }
+    }
+    if !contiene_dominio {
+        return Err(invalido(
+            "WHOIS sin campo Domain Name. Usa el resultado RDAP o revisa el formato",
+        ));
+    }
+    Ok(salida)
+}
+
+fn leer_nmap_gnmap(contenido: &str, activo: &str) -> io::Result<BTreeSet<String>> {
+    if !contenido
+        .lines()
+        .any(|linea| linea.starts_with("# Nmap done"))
+    {
+        return Err(invalido("Se esperaba un archivo .gnmap con cierre de Nmap"));
+    }
+    let mut salida = BTreeSet::new();
+    for linea in contenido
+        .lines()
+        .filter_map(|linea| linea.strip_prefix("Host: "))
+    {
+        let mut columnas = linea.split('\t');
+        let ip = columnas
+            .next()
+            .and_then(|host| host.split_whitespace().next());
+        if ip != Some(activo) {
+            continue;
+        }
+        for columna in columnas {
+            if let Some(estado) = columna.strip_prefix("Status: ") {
+                if matches!(estado, "Up" | "Down") {
+                    salida.insert(format!("Estado del host declarado por Nmap: {estado}"));
+                }
+            } else if let Some(puertos) = columna.strip_prefix("Ports: ") {
+                let abiertos = puertos
+                    .split(',')
+                    .filter(|puerto| puerto.trim().split('/').nth(1) == Some("open"))
+                    .count();
+                salida.insert(format!("Puertos abiertos registrados por Nmap: {abiertos}"));
+            }
+        }
+    }
+    Ok(salida)
+}
+
+fn leer_observaciones(
+    formato: Formato,
+    contenido: &str,
+    activo: &str,
+    herramienta: &str,
+) -> io::Result<BTreeSet<String>> {
+    let mut salida = BTreeSet::new();
+    match formato {
+        Formato::WhoisRdap if !contenido.starts_with('{') => return leer_whois(contenido, activo),
+        Formato::WhoisRdap => {
+            let dominio: DominioRdap = json(contenido)?;
+            if !es_dominio(&dominio.dominio) {
+                return Err(invalido("Nombre de dominio RDAP inválido"));
+            }
+            if mismo_dominio(&dominio.dominio, activo) {
+                salida.insert(format!("Dominio registrado: {}", dominio.dominio));
+                salida.extend(
+                    dominio
+                        .status
+                        .into_iter()
+                        .map(|s| format!("Estado RDAP: {s}")),
+                );
+            }
+        }
+        Formato::Wappalyzer => {
+            for sitio in json::<Vec<SitioWappalyzer>>(contenido)? {
+                if sitio.url == activo {
+                    for tecnologia in sitio.technologies {
+                        let detalle =
+                            format!("{} {}", tecnologia.name, tecnologia.versions.join(", "));
+                        salida.insert(detalle.trim_end().to_owned());
+                    }
+                }
+            }
+        }
+        Formato::DominiosPorLinea => {
+            for nombre in contenido.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                if !es_dominio(nombre) {
+                    return Err(invalido("Se esperaba un nombre de dominio por línea"));
+                }
+                if mismo_dominio(nombre, activo) {
+                    salida.insert(format!(
+                        "Nombre observado: {}",
+                        nombre.trim_end_matches('.').to_ascii_lowercase()
+                    ));
+                }
+            }
+        }
+        Formato::Httpx => {
+            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
+                if linea.is_empty() {
+                    continue;
+                }
+                let servicio = if linea.starts_with('{') {
+                    json(linea)
+                } else {
+                    linea
+                        .split_once(char::is_whitespace)
+                        .and_then(|(url, resto)| {
+                            let (estado, _) = campo_entre_corchetes(resto)?;
+                            Some(ServicioHttp {
+                                url: url.to_owned(),
+                                status_code: estado.parse().ok()?,
+                            })
+                        })
+                        .ok_or_else(|| invalido("Se esperaba una URL seguida de su código HTTP"))
+                }
+                .map_err(|e| invalido(format!("httpx, línea {}: {e}", numero + 1)))?;
+                if !(100..=599).contains(&servicio.status_code) {
+                    return Err(invalido(format!(
+                        "httpx, línea {}: código HTTP inválido",
+                        numero + 1
+                    )));
+                }
+                if servicio.url == activo
+                    || Url::parse(&servicio.url)
+                        .ok()
+                        .zip(Url::parse(activo).ok())
+                        .is_some_and(|(a, b)| a == b)
+                {
+                    salida.insert(format!("Estado HTTP: {}", servicio.status_code));
+                }
+            }
+        }
+        Formato::Nmap if !contenido.starts_with('{') => return leer_nmap_gnmap(contenido, activo),
+        Formato::Katana if !contenido.starts_with('{') => {
+            let mut rutas = BTreeSet::new();
+            for linea in contenido
+                .lines()
+                .map(str::trim)
+                .filter(|linea| !linea.is_empty())
+            {
+                let url =
+                    Url::parse(linea).map_err(|_| invalido("Katana requiere una URL por línea"))?;
+                if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                    return Err(invalido("Katana requiere URLs HTTP o HTTPS"));
+                }
+                if pertenece_al_activo(linea, activo) {
+                    rutas.insert(url.path().to_owned());
+                }
+            }
+            if !rutas.is_empty() {
+                salida.insert(format!(
+                    "Rutas HTTP únicas registradas por Katana: {}",
+                    rutas.len()
+                ));
+            }
+        }
+        Formato::ZapJson => {
+            for sitio in json::<InformeZap>(contenido)?.site {
+                if pertenece_al_activo(&sitio.nombre, activo) {
+                    for alerta in sitio.alerts {
+                        salida.insert(format!(
+                            "Regla {}: {} (riesgo {})",
+                            alerta.pluginid, alerta.alert, alerta.riskcode
+                        ));
+                    }
+                }
+            }
+        }
+        Formato::Nuclei => {
+            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
+                if linea.is_empty() {
+                    continue;
+                }
+                let resultado = if linea.starts_with('{') {
+                    json(linea)
+                } else {
+                    (|| {
+                        let (plantilla, resto) = campo_entre_corchetes(linea)?;
+                        let (_, resto) = campo_entre_corchetes(resto)?;
+                        let (severity, resto) = campo_entre_corchetes(resto)?;
+                        let url = resto.split_whitespace().next()?;
+                        Some(CoincidenciaNuclei {
+                            plantilla: plantilla.to_owned(),
+                            activo: url.to_owned(),
+                            info: InfoPlantilla {
+                                severity: severity.to_owned(),
+                            },
+                        })
+                    })()
+                    .ok_or_else(|| invalido("Formato de línea de Nuclei no reconocido"))
+                }
+                .map_err(|e| invalido(format!("Nuclei, línea {}: {e}", numero + 1)))?;
+                if pertenece_al_activo(&resultado.activo, activo) {
+                    salida.insert(format!(
+                        "Plantilla {} (severidad declarada: {})",
+                        resultado.plantilla, resultado.info.severity
+                    ));
+                }
+            }
+        }
+        Formato::FfufJson => {
+            for resultado in json::<InformeFfuf>(contenido)?.results {
+                if pertenece_al_activo(&resultado.url, activo) {
+                    salida.insert(format!(
+                        "Estado HTTP: {}, longitud: {}",
+                        resultado.status, resultado.length
+                    ));
+                }
+            }
+        }
+        Formato::Nmap | Formato::Katana | Formato::RevisionJson => {
+            let revision: Revision = json(contenido)?;
+            if revision.herramienta != herramienta {
+                return Err(invalido(
+                    "La herramienta indicada por la revisión no coincide",
+                ));
+            }
+            for item in revision.observaciones {
+                if item.activo.trim().is_empty() || item.resumen.trim().is_empty() {
+                    return Err(invalido("Observación sin activo o resumen"));
+                }
+                if item.activo == activo {
+                    salida.insert(item.resumen.trim().to_owned());
+                }
+            }
+        }
+        Formato::EntregaDeInforme => return Err(invalido("Se esperaba una fuente de evidencia")),
+    }
+    Ok(salida)
+}
