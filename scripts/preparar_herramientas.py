@@ -68,7 +68,7 @@ VERSIONES = {
             "windows_amd64": ("subfinder_2.17.0_windows_amd64.zip", "a3fd612928d591fb31c1e59a2e06055e364421ba32251e553073f5673a2d3103"),
             "linux_amd64": ("subfinder_2.17.0_linux_amd64.zip", "a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37"),
             "linux_arm64": ("subfinder_2.17.0_linux_arm64.zip", "24913d49dddc1d3a5e99a4a7580da5be980959b9415b96f52c4f7f4124392190"),
-            "macos_amd64": ("subfinder_2.17.0_macOS_amd64.zip", "75bf5990b409c6fd1116c81cd64fbdfd2cf5d5bfb1f43542035b42344cb9fdffa"),
+            "macos_amd64": ("subfinder_2.17.0_macOS_amd64.zip", "75bf5990b409c6fd1116c81cd64fbdfd2cfd5bfb1f43542035b42344cb9fdffa"),
             "macos_arm64": ("subfinder_2.17.0_macOS_arm64.zip", "012d6ff91ef932ac6d1a321fb5735cf1412168d163e6adbc6cbe5fc42fe03c3b"),
         },
     },
