@@ -25,6 +25,7 @@ pub enum Formato {
 
 /// Herramientas en el orden de revisión acordado, incluidos los destinos de informes.
 pub const CATALOGO: &[(&str, Formato)] = &[
+    ("http-head", Formato::RevisionJson),
     ("whois-rdap", Formato::WhoisRdap),
     ("wappalyzer", Formato::Wappalyzer),
     ("whatweb", Formato::RevisionJson),
@@ -535,4 +536,38 @@ fn leer_observaciones(
         Formato::EntregaDeInforme => return Err(invalido("Se esperaba una fuente de evidencia")),
     }
     Ok(salida)
+}
+
+pub(crate) fn consultar_head(objetivo: &str) -> Result<Vec<u8>, String> {
+    let url = Url::parse(objetivo).map_err(|e| e.to_string())?;
+    if url.path().contains('%') || url.path().contains("//") || url.path().contains(';') {
+        return Err("Ruta ambigua para comprobar las exclusiones HTTP".into());
+    }
+    let cliente = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let respuesta = cliente.head(url.clone()).send().map_err(|e| {
+        if e.is_timeout() {
+            "Tiempo agotado en HEAD".to_owned()
+        } else {
+            format!("Falló la petición HEAD: {}", e.without_url())
+        }
+    })?;
+    let mut resumen = format!("HEAD HTTP {}", respuesta.status().as_u16());
+    if url.scheme() == "https" {
+        resumen.push_str(
+            if respuesta
+                .headers()
+                .contains_key("strict-transport-security")
+            {
+                ". HSTS presente"
+            } else {
+                ". HSTS ausente"
+            },
+        );
+    }
+    Ok(serde_json::json!({"herramienta":"http-head","observaciones":[{"activo":objetivo,"resumen":resumen}]}).to_string().into_bytes())
 }

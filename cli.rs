@@ -36,11 +36,11 @@ enum Comando {
         #[command(subcommand)]
         comando: Configurar,
     },
-    /// Revisa los informes locales indicados y guarda el resultado.
+    /// Consulta la URL configurada o importa informes con --manifest y guarda el resultado.
     Run {
         /// Archivo TOML que enumera los informes de entrada.
-        #[arg(long, default_value = "informes.toml", value_name = "ARCHIVO")]
-        manifest: PathBuf,
+        #[arg(long, value_name = "ARCHIVO")]
+        manifest: Option<PathBuf>,
         /// Observaciones que se incluyen como muestra por archivo.
         #[arg(long, default_value_t = 5)]
         max_muestra: usize,
@@ -143,27 +143,45 @@ fn despachar(
             manifest,
             max_muestra,
         } => {
-            let alcance = config::cargar_configuracion_desde(ruta_config)?
-                .alcance
-                .ok_or(ErrorConfig::FaltaObjetivo)?;
+            let config = config::cargar_configuracion_desde(ruta_config)?;
+            let alcance = config.alcance.ok_or(ErrorConfig::FaltaObjetivo)?;
             let almacenamiento = almacenamiento()?;
-            let informe = revisar_manifiesto(&manifest, alcance, max_muestra, &almacenamiento)?;
+            let informe = revisar(
+                manifest.as_deref(),
+                alcance,
+                max_muestra,
+                &almacenamiento,
+                config.modelo.as_ref(),
+            )?;
             Ok(presentar_informe(&informe))
         }
     }
 }
 
-fn revisar_manifiesto(
-    ruta: &Path,
+fn revisar(
+    manifest: Option<&Path>,
     alcance: Alcance,
     max_muestra: usize,
     almacenamiento: &Almacenamiento,
+    modelo: Option<&ConfigModelo>,
 ) -> Result<Informe, ErrorCli> {
-    let contenido = fs::read_to_string(ruta)
-        .map_err(|error| format!("No se pudo leer el manifiesto {}. {error}", ruta.display()))?;
-    let manifiesto: Manifiesto = toml::from_str(&contenido)
-        .map_err(|error| format!("Manifiesto inválido en {}. {error}", ruta.display()))?;
-    let directorio = ruta.parent().unwrap_or(Path::new("."));
+    let (manifiesto, directorio) = if let Some(ruta) = manifest {
+        let contenido = fs::read_to_string(ruta).map_err(|error| {
+            format!("No se pudo leer el manifiesto {}. {error}", ruta.display())
+        })?;
+        let manifiesto: Manifiesto = toml::from_str(&contenido)
+            .map_err(|error| format!("Manifiesto inválido en {}. {error}", ruta.display()))?;
+        (manifiesto, ruta.parent().unwrap_or(Path::new(".")))
+    } else {
+        (
+            Manifiesto {
+                informes: vec![],
+                revisiones: vec![],
+                atribuciones: vec![],
+            },
+            Path::new("."),
+        )
+    };
 
     let rutas: Vec<_> = manifiesto
         .informes
@@ -179,7 +197,7 @@ fn revisar_manifiesto(
                 .unwrap_or_else(|| f.ruta.to_string_lossy().into_owned())
         })
         .collect();
-    let informes: Vec<_> = manifiesto
+    let mut informes: Vec<_> = manifiesto
         .informes
         .iter()
         .zip(&rutas)
@@ -190,18 +208,24 @@ fn revisar_manifiesto(
                 referencia,
                 activo: f.activo.as_deref().unwrap_or(&alcance.objetivo),
             },
-            ruta,
+            ruta: Some(ruta.as_path()),
         })
         .collect();
 
+    if manifest.is_none() {
+        informes.push(InformeLocal {
+            fuente: FuenteDisponible {
+                herramienta: "http-head",
+                referencia: "HEAD",
+                activo: &alcance.objetivo,
+            },
+            ruta: None,
+        });
+    }
     let ahora = OffsetDateTime::now_utc();
     let fecha = ahora.format(&Rfc3339)?;
     let id_inicial = u64::try_from(ahora.unix_timestamp_nanos())?;
-    eprintln!(
-        "Revisión iniciada con {} archivos del manifiesto {}.",
-        informes.len(),
-        ruta.display()
-    );
+    eprintln!("Revisión iniciada con {} fuente(s).", informes.len());
     for desplazamiento in 0..8 {
         let id = id_inicial
             .checked_add(desplazamiento)
@@ -216,6 +240,7 @@ fn revisar_manifiesto(
                 max_muestra,
                 revisiones: &manifiesto.revisiones,
                 atribuciones: &manifiesto.atribuciones,
+                modelo,
             },
         ) {
             Ok(informe) => return Ok(informe),
@@ -224,4 +249,109 @@ fn revisar_manifiesto(
         }
     }
     Err("No se pudo asignar un ID libre para la ejecución".into())
+}
+
+#[cfg(test)]
+mod pruebas_revision {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    fn alcance(objetivo: String) -> Alcance {
+        Alcance {
+            objetivo,
+            dominios: vec!["127.0.0.1".into()],
+            rutas: vec!["/".into()],
+            exclusiones: vec![],
+        }
+    }
+
+    #[test]
+    fn run_consulta_solo_la_url_y_guarda_la_respuesta() {
+        let servidor = TcpListener::bind("127.0.0.1:0").unwrap();
+        let direccion = servidor.local_addr().unwrap();
+        let destino = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redireccion = destino.local_addr().unwrap();
+        let hilo = std::thread::spawn(move || {
+            let (mut conexion, _) = servidor.accept().unwrap();
+            let mut peticion = String::new();
+            BufReader::new(&conexion).read_line(&mut peticion).unwrap();
+            assert_eq!(peticion, "HEAD /inicio HTTP/1.1\r\n");
+            write!(conexion, "HTTP/1.1 302 Found\r\nLocation: http://{redireccion}/otra\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let almacen = Almacenamiento::en(dir.path());
+        let objetivo = alcance(format!("http://{direccion}/inicio"));
+        let informe = revisar(None, objetivo, 5, &almacen, None).unwrap();
+        hilo.join().unwrap();
+        let registro = almacen.cargar_ejecucion(informe.id_ejecucion).unwrap();
+        assert!(informe.parcial.is_none());
+        assert!(registro.evidencias[0].observacion.contains("HEAD HTTP 302"));
+        destino.set_nonblocking(true).unwrap();
+        assert_eq!(
+            destino.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn rechaza_ruta_excluida_antes_de_conectar() {
+        let servidor = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut objetivo = alcance(format!("http://{}/privado", servidor.local_addr().unwrap()));
+        objetivo.exclusiones.push("/privado".into());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(revisar(None, objetivo, 5, &Almacenamiento::en(dir.path()), None).is_err());
+        servidor.set_nonblocking(true).unwrap();
+        assert_eq!(
+            servidor.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn manifiesto_explicito_importa_sin_conectar() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("informes.toml");
+        fs::write(
+            &manifest,
+            "[[informes]]\nherramienta='httpx'\nruta='httpx.txt'\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("httpx.txt"), "http://127.0.0.1/ [200]\n").unwrap();
+        let informe = revisar(
+            Some(&manifest),
+            alcance("http://127.0.0.1/".into()),
+            5,
+            &Almacenamiento::en(dir.path()),
+            None,
+        )
+        .unwrap();
+        assert!(informe.parcial.is_none());
+        assert!(presentar_informe(&informe).contains("200"));
+    }
+
+    #[test]
+    fn conexion_fallida_deja_informe_parcial() {
+        let servidor = TcpListener::bind("127.0.0.1:0").unwrap();
+        let direccion = servidor.local_addr().unwrap();
+        drop(servidor);
+        let dir = tempfile::tempdir().unwrap();
+        let almacen = Almacenamiento::en(dir.path());
+        let informe = revisar(
+            None,
+            alcance(format!("http://{direccion}/")),
+            5,
+            &almacen,
+            None,
+        )
+        .unwrap();
+        assert!(informe.parcial.is_some());
+        assert!(
+            almacen
+                .cargar_ejecucion(informe.id_ejecucion)
+                .unwrap()
+                .evidencias
+                .is_empty()
+        );
+    }
 }

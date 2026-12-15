@@ -225,6 +225,12 @@ pub fn generar_informe(
     let mut limitaciones_vistas = HashSet::new();
     limitaciones.retain(|item| limitaciones_vistas.insert(item.clone()));
     Ok(Informe {
+        observaciones: registro
+            .evidencias
+            .iter()
+            .map(|e| format!("{} · {} · {}", e.id, e.fuente, e.observacion))
+            .collect(),
+        resumen_ia: None,
         id_ejecucion: registro.plan.id_ejecucion,
         fecha: fecha.to_owned(),
         alcance: registro.plan.alcance.clone(),
@@ -333,6 +339,10 @@ pub fn presentar_informe(informe: &Informe) -> String {
             referencias(&resultado.evidencias)
         ));
     }
+    if !informe.observaciones.is_empty() {
+        lineas.push("\nEvidencias".into());
+        lineas.extend(informe.observaciones.iter().map(|texto| linea(texto)));
+    }
     lineas.push("\nHallazgos".into());
     if informe.hallazgos.is_empty() {
         lineas.push("- No hay hallazgos registrados.".into());
@@ -378,6 +388,9 @@ pub fn presentar_informe(informe: &Informe) -> String {
             linea(&item.descripcion)
         )
     }));
+    if let Some(texto) = &informe.resumen_ia {
+        lineas.push(format!("Resumen de OpenCode\n{}", linea(texto)));
+    }
     lineas.join("\n")
 }
 

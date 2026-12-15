@@ -296,6 +296,10 @@ pub struct Correccion {
 /// Resultado final de una ejecución.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Informe {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observaciones: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumen_ia: Option<String>,
     /// Ejecución que originó el informe.
     pub id_ejecucion: IdEjecucion,
     /// Fecha de generación en formato ISO 8601.

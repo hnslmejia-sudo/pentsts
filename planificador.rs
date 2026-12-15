@@ -142,7 +142,7 @@ pub fn planificar(
         tareas.push(Tarea {
             id,
             rol: Rol::Recoleccion,
-            proposito: format!("Importar el informe local de {} para {}", fuente.herramienta, fuente.activo),
+            proposito: if fuente.herramienta == "http-head" { format!("Examinar la respuesta HEAD de {}", fuente.activo) } else { format!("Importar el informe local de {} para {}", fuente.herramienta, fuente.activo) },
             fuentes_permitidas: vec![fuente.referencia.to_owned()],
             importacion: Some(Importacion {
                 herramienta: fuente.herramienta.to_owned(),

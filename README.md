@@ -1,8 +1,6 @@
 # pentsts
 
-`pentsts` es una CLI en Rust para revisar la seguridad de una web a partir de **informes locales ya generados**. Valida las fuentes contra el alcance configurado, resume sus observaciones y guarda un informe con cobertura, evidencias, hallazgos y correcciones.
-
-`pentsts run` abre los archivos seleccionados en un manifiesto TOML. La URL configurada identifica el objetivo y delimita la revisión.
+Con una URL configurada, `pentsts run` hace una petición HTTP HEAD a esa URL. Comprueba primero los dominios, rutas y exclusiones del plan. Registra el estado HTTP y, para HTTPS, la presencia de la cabecera HSTS. El cliente espera hasta diez segundos, no sigue redirecciones y no lee el cuerpo. Un fallo de conexión queda registrado en un informe parcial. Esta comprobación usa el cliente HTTP incluido en el binario.
 
 ## Instalación
 
@@ -39,35 +37,14 @@ Para compilar y ejecutar desde la copia de trabajo, usa `cargo run --locked -- -
 
 ## Primera revisión
 
-El ejemplo usa un informe sintético. Crea los dos archivos en una carpeta de trabajo y ejecuta los comandos desde esa carpeta.
+Con un servicio propio escuchando en la URL indicada, ejecuta:
 
-1. Guarda el objetivo.
+~~~sh
+pentsts config target http://127.0.0.1:3000
+pentsts run
+~~~
 
-   ~~~powershell
-   pentsts config target http://127.0.0.1:3000
-   ~~~
-
-2. Crea `httpx.txt` con esta observación de ejemplo.
-
-   ~~~text
-   http://127.0.0.1:3000/ [200]
-   ~~~
-
-3. Crea `informes.toml` con la referencia al archivo.
-
-   ~~~toml
-   [[informes]]
-   herramienta = "httpx"
-   ruta = "httpx.txt"
-   ~~~
-
-4. Ejecuta la revisión.
-
-   ~~~powershell
-   pentsts run
-   ~~~
-
-El resultado esperado es un informe completo con una evidencia del estado HTTP `200` y sin hallazgos confirmados. La observación por sí sola deja indeterminada la exposición del servidor de origen.
+La evidencia se guarda en el JSON de la ejecución. Una cabecera HSTS ausente en una respuesta HTTPS queda pendiente de revisión. Para revisar archivos obtenidos previamente usa `pentsts run --manifest informes.toml`.
 
 ## Comandos
 
@@ -75,14 +52,14 @@ El resultado esperado es un informe completo con una evidencia del estado HTTP `
 | --- | --- |
 | `pentsts config target <url>` | Guarda una URL HTTP o HTTPS y establece como alcance inicial su host exacto y la ruta raíz `/`. |
 | `pentsts config model <modelo> --variant <variante>` | Solicita la clave mediante entrada oculta en la terminal, consulta el catálogo de OpenCode Console y valida la selección antes de guardarla. Acepta `proveedor/modelo` o solo el ID para el proveedor `opencode`. Usa `--variant default` para la configuración predeterminada del modelo. |
-| `pentsts run` | Carga el objetivo guardado, revisa `informes.toml` en el directorio actual, presenta el resultado y guarda la ejecución. |
+| `pentsts run` | Carga el objetivo guardado, consulta la URL mediante HEAD, presenta el resultado y guarda la ejecución. |
 | `pentsts run --manifest <archivo.toml> --max-muestra <n>` | Selecciona otro manifiesto y limita los extractos incluidos en el resumen de cada fuente. El valor predeterminado es `5`. Con `0`, los informes que contienen observaciones conservan el conteo y el análisis registra que falta el extracto. |
 
-El TOML guarda el modelo y la variante. La clave se conserva en el almacén de credenciales del sistema. La revisión local solo requiere configurar el objetivo. El adaptador de OpenCode admite Chat Completions y Responses para resumir observaciones. Su uso dentro de `run` y la validación con una cuenta real quedan pendientes. [Catálogo de OpenCode Console](https://opencode.ai/docs/console/api/models) · [API de inferencia](https://opencode.ai/docs/console/api/inference)
+El TOML guarda el modelo y la variante. La clave se conserva en el almacén de credenciales del sistema. La revisión local solo requiere configurar el objetivo. El adaptador de OpenCode admite Chat Completions y Responses para resumir observaciones. Si hay un modelo configurado y evidencias, `run` envía sus identificadores y observaciones a OpenCode para generar un resumen complementario. Si falla, conserva la evaluación local y registra la limitación. [Catálogo de OpenCode Console](https://opencode.ai/docs/console/api/models) · [API de inferencia](https://opencode.ai/docs/console/api/inference)
 
 ## Manifiesto de informes
 
-Agrega una sección `[[informes]]` por cada fuente local.
+Para el modo `--manifest`, agrega una sección `[[informes]]` por cada fuente local.
 
 | Campo | Uso |
 | --- | --- |
@@ -147,13 +124,13 @@ El JSON de revisión manual contiene la clave de la herramienta y las observacio
 
 ~~~mermaid
 flowchart LR
-    A[Manifiesto y alcance] --> B[Planificación]
+    A[URL o manifiesto y alcance] --> B[Planificación]
     B --> C[Recolección, análisis, validación y síntesis]
     C --> D[Evaluación y guardado del informe]
 ~~~
 
 1. **Planificación.** El planificador comprueba el alcance y las exclusiones, asigna una tarea a cada fuente y registra las dependencias.
-2. **Cadena de agentes.** Recolección lee los informes del plan. Análisis formula hipótesis a partir de las observaciones disponibles. Validación aplica las decisiones con respaldo y síntesis reúne hallazgos equivalentes, sus referencias y las correcciones. El orquestador guarda el avance antes y después de cada tarea. Si falta un archivo o es ilegible, registra la causa y continúa con las fuentes disponibles.
+2. **Cadena de agentes.** Recolección consulta la URL mediante HEAD o lee los informes del manifiesto, según el modo elegido. Análisis formula hipótesis a partir de las observaciones disponibles. Validación aplica las decisiones con respaldo y síntesis reúne hallazgos equivalentes, sus referencias y las correcciones. El orquestador guarda el avance antes y después de cada tarea. Si falta un archivo o es ilegible, registra la causa y continúa con las fuentes disponibles.
 3. **Evaluación.** El evaluador comprueba las referencias, ordena las correcciones y presenta la cobertura. La atribución a un componente necesita evidencia documentada. Si la evidencia solo respalda una atribución al proxy, el informe deja indeterminada la exposición del servidor de origen.
 
 En Windows, la configuración se guarda en `%APPDATA%\pentsts\config.toml` y cada ejecución en `%LOCALAPPDATA%\pentsts\ejecuciones\ejecucion-<id>.json`. El JSON conserva el plan, el estado de las tareas, las evidencias, los hallazgos y el informe. La terminal muestra el informe en texto. [Directorios de usuario en Windows](https://docs.rs/directories/latest/directories/struct.BaseDirs.html)

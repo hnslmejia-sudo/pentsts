@@ -14,7 +14,7 @@ use crate::planificador::{self, ErrorPlanificacion, FuenteDisponible};
 /// Asocia la referencia que entra al plan con el archivo elegido por el usuario.
 pub struct InformeLocal<'a> {
     pub fuente: FuenteDisponible<'a>,
-    pub ruta: &'a Path,
+    pub ruta: Option<&'a Path>,
 }
 
 pub struct SolicitudRevision<'a> {
@@ -24,6 +24,7 @@ pub struct SolicitudRevision<'a> {
     pub fecha: &'a str,
     pub max_muestra: usize,
     pub revisiones: &'a [RevisionAnalista],
+    pub modelo: Option<&'a crate::config::ConfigModelo>,
     pub atribuciones: &'a [Atribucion],
 }
 
@@ -87,6 +88,12 @@ pub fn ejecutar_revision(
     let mut archivos = HashMap::new();
     for informe in solicitud.informes {
         let referencia = informe.fuente.referencia;
+        if informe.ruta.is_none()
+            && (informe.fuente.herramienta != "http-head"
+                || informe.fuente.activo != plan.alcance.objetivo)
+        {
+            return Err(ErrorOrquestacion::PlanInvalido);
+        }
         if archivos
             .insert(referencia, informe.ruta)
             .is_some_and(|anterior| anterior != informe.ruta)
@@ -106,17 +113,23 @@ pub fn ejecutar_revision(
             .get(referencia.as_str())
             .ok_or(ErrorOrquestacion::PlanInvalido)?;
         let importada = ejecutar_tarea(almacenamiento, &mut registro, tarea, |registro| {
-            let tipo = fs::metadata(ruta)
-                .map_err(|causa| causa.to_string())?
-                .file_type();
-            if !tipo.is_file() {
-                return Err("La fuente debe ser un archivo regular".into());
-            }
-            let archivo = File::open(ruta).map_err(|causa| causa.to_string())?;
+            let contenido: Box<dyn std::io::Read> = if let Some(ruta) = ruta {
+                let tipo = fs::metadata(ruta)
+                    .map_err(|causa| causa.to_string())?
+                    .file_type();
+                if !tipo.is_file() {
+                    return Err("La fuente debe ser un archivo regular".into());
+                }
+                Box::new(File::open(ruta).map_err(|causa| causa.to_string())?)
+            } else {
+                Box::new(std::io::Cursor::new(crate::herramientas::consultar_head(
+                    &plan.alcance.objetivo,
+                )?))
+            };
             let resumen = agentes::recolectar(
                 tarea,
                 referencia,
-                archivo,
+                contenido,
                 IdEvidencia::nuevo(tarea.id.valor()),
                 fecha,
                 solicitud.max_muestra,
@@ -216,6 +229,25 @@ pub fn ejecutar_revision(
         informe.limitaciones.push(format!(
             "No se aplicó la atribución de {id} porque falta esa evidencia."
         ));
+    }
+    if let Some(modelo) = solicitud.modelo.filter(|_| !registro.evidencias.is_empty()) {
+        let resumen = crate::config::cargar_api_key()
+            .map_err(|e| e.to_string())
+            .and_then(|clave| {
+                crate::opencode::ClienteOpenCode::conectar(modelo, &clave)
+                    .map_err(|e| e.to_string())
+            })
+            .and_then(|cliente| {
+                cliente
+                    .resumir_evidencias(&registro.evidencias)
+                    .map_err(|e| e.to_string())
+            });
+        match resumen {
+            Ok(valor) => informe.resumen_ia = Some(valor.texto),
+            Err(error) => informe
+                .limitaciones
+                .push(format!("Resumen de OpenCode no disponible. {error}")),
+        }
     }
     registro.informe = Some(informe.clone());
     almacenamiento

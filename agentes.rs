@@ -122,6 +122,9 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
             ));
             continue;
         }
+        if evidencia.fuente == "http-head" && evidencia.observacion.contains("HSTS ausente") {
+            hipotesis.push(Hipotesis { origen: evidencia.id, activo: evidencia.activo.clone(), planteamiento: "La respuesta HTTPS consultada carece de Strict-Transport-Security. Revisar la política HSTS del sitio.".into() });
+        }
         if matches!(
             evidencia.fuente.as_str(),
             "testssl.sh"
