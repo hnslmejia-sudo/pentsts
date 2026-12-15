@@ -1,0 +1,22 @@
+id: robots-txt-disclosure
+
+info:
+  name: Robots.txt con rutas declaradas
+  author: pentsts
+  severity: info
+  description: El archivo robots.txt es accesible y declara rutas o agentes.
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/robots.txt"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        words:
+          - "Disallow:"
+          - "User-agent:"
+        condition: or

@@ -161,10 +161,15 @@ impl ConfigHerramientas {
         let definicion = catalogo::definicion(clave)
             .ok_or_else(|| ErrorConfigHerramientas::Desconocida(clave.to_owned()))?;
         let parcial = self.herramientas.get(clave).cloned().unwrap_or_default();
-        let habilitada = parcial.habilitada.unwrap_or(!matches!(
-            definicion.capacidad,
-            crate::dominio::Capacidad::Manual | crate::dominio::Capacidad::Exportacion
-        ));
+        let habilitada = parcial.habilitada.unwrap_or_else(|| {
+            !matches!(
+                definicion.capacidad,
+                crate::dominio::Capacidad::Manual | crate::dominio::Capacidad::Exportacion
+            ) && !matches!(
+                clave,
+                "ffuf" | "gobuster" | "sqlmap" | "metasploit" | "cvss"
+            )
+        });
         if parcial.timeout_segundos == Some(0) {
             return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
                 "{clave}: timeout_segundos debe ser mayor que cero"
@@ -175,10 +180,9 @@ impl ConfigHerramientas {
                 "{clave}: limite_salida_bytes debe ser mayor que cero"
             )));
         }
-        let ruta = parcial
-            .ruta
-            .filter(|r| !r.trim().is_empty())
-            .unwrap_or_else(|| clave.to_owned());
+        let configurada = parcial.ruta.filter(|r| !r.trim().is_empty());
+        let recursos = directorio_herramientas_empaquetadas();
+        let ruta = elegir_ruta_herramienta(clave, configurada.as_deref(), recursos.as_deref());
         let argumentos = parcial.argumentos.unwrap_or_else(|| {
             definicion
                 .argumentos_por_defecto
@@ -208,7 +212,7 @@ impl ConfigHerramientas {
     }
 }
 
-/// Sustituye marcadores `{url}`, `{host}`, `{puerto}`, `{dominio}` y `{salida}`
+/// Sustituye marcadores `{url}`, `{host}`, `{puerto}`, `{dominio}`, `{salida}` y `{recursos}`
 /// dentro de cada argumento, sin pasar por un shell.
 pub fn sustituir_argumentos(
     plantilla: &[String],
@@ -235,6 +239,55 @@ pub fn sustituir_argumentos(
         salida.push(resultado);
     }
     Ok(salida)
+}
+
+/// Localiza el directorio `herramientas` empaquetado junto al ejecutable.
+/// Se acepta `PENTSTS_HERRAMIENTAS` como override para pruebas o instalaciones
+/// personalizadas.
+pub fn directorio_herramientas_empaquetadas() -> Option<PathBuf> {
+    if let Ok(valor) = std::env::var("PENTSTS_HERRAMIENTAS") {
+        let ruta = PathBuf::from(valor);
+        if ruta.join("bin").is_dir() {
+            return Some(ruta);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    directorio_herramientas_en(dir).or_else(|| {
+        let padre = dir.parent()?;
+        directorio_herramientas_en(padre)
+    })
+}
+
+fn directorio_herramientas_en(base: &Path) -> Option<PathBuf> {
+    let candidato = base.join("herramientas");
+    candidato.join("bin").is_dir().then_some(candidato)
+}
+
+/// Decide la ruta del ejecutable: si el usuario no fijó una ruta distinta de la
+/// clave y hay una herramienta empaquetada, se usa la empaquetada.
+pub fn elegir_ruta_herramienta(
+    clave: &str,
+    configurada: Option<&str>,
+    recursos: Option<&Path>,
+) -> String {
+    let nombre = if cfg!(windows) {
+        format!("{clave}.exe")
+    } else {
+        clave.to_owned()
+    };
+    let empaquetada = recursos
+        .map(|dir| dir.join("bin").join(&nombre))
+        .filter(|ruta| ruta.is_file());
+    match configurada {
+        None => empaquetada
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|| clave.to_owned()),
+        Some(valor) if valor == clave => empaquetada
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|| valor.to_owned()),
+        Some(valor) => valor.to_owned(),
+    }
 }
 
 pub fn ejemplo_toml() -> String {
@@ -336,6 +389,36 @@ mod pruebas {
                 .is_empty()
         );
         assert!(!config.resolver("ffuf").unwrap().habilitada);
+    }
+
+    #[test]
+    fn prefiere_binario_empaquetado_salvo_ruta_explicita() {
+        let dir = tempfile::tempdir().unwrap();
+        let recursos = dir.path().join("bundle");
+        std::fs::create_dir_all(recursos.join("bin")).unwrap();
+        let nombre = if cfg!(windows) { "httpx.exe" } else { "httpx" };
+        let bin = recursos.join("bin").join(nombre);
+        std::fs::write(&bin, b"x").unwrap();
+        let empaquetada = bin.to_string_lossy().into_owned();
+        assert_eq!(
+            elegir_ruta_herramienta("httpx", None, Some(&recursos)),
+            empaquetada
+        );
+        assert_eq!(
+            elegir_ruta_herramienta("httpx", Some("httpx"), Some(&recursos)),
+            empaquetada
+        );
+        assert_eq!(
+            elegir_ruta_herramienta("httpx", Some("/ruta/propia/httpx"), Some(&recursos)),
+            "/ruta/propia/httpx"
+        );
+        assert_eq!(
+            elegir_ruta_herramienta("nmap", None, Some(&recursos)),
+            "nmap"
+        );
+        assert!(directorio_herramientas_en(dir.path()).is_none());
+        std::fs::create_dir_all(dir.path().join("herramientas/bin")).unwrap();
+        assert!(directorio_herramientas_en(dir.path()).is_some());
     }
 
     #[test]

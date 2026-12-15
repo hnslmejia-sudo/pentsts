@@ -1,0 +1,23 @@
+id: directory-listing-root
+
+info:
+  name: Listado de directorios en la raíz
+  author: pentsts
+  severity: low
+  description: La raíz muestra un índice de directorios.
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        words:
+          - "Index of /"
+      - type: word
+        words:
+          - "Parent Directory"

@@ -890,6 +890,11 @@ fn preparar_trabajo_cli(
     } else {
         resuelta.argumentos.clone()
     };
+    let recursos = crate::config_herramientas::directorio_herramientas_empaquetadas();
+    let recursos_texto = recursos
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_owned());
     let valores = vec![
         ("url", activo.to_owned()),
         ("host", host.clone()),
@@ -902,8 +907,18 @@ fn preparar_trabajo_cli(
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         ),
+        ("recursos", recursos_texto),
     ];
-    let argumentos = sustituir_argumentos(&plantilla, &valores)?;
+    let mut argumentos = sustituir_argumentos(&plantilla, &valores)?;
+    if resuelta.clave == "nuclei" && !argumentos.iter().any(|a| a == "-t" || a.starts_with("-t=")) {
+        if let Some(dir) = &recursos {
+            let plantillas = dir.join("nuclei-templates");
+            if plantillas.is_dir() {
+                argumentos.push("-t".into());
+                argumentos.push(plantillas.to_string_lossy().into_owned());
+            }
+        }
+    }
     if resuelta.clave == "sqlmap" {
         validar_sqlmap_seguro(&argumentos)?;
     }

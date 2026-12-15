@@ -6,43 +6,43 @@ Las herramientas externas se ejecutan con **programa y argumentos separados (sin
 
 ## Instalación
 
-### Binarios precompilados (recomendado)
+### Binarios precompilados con herramientas incluidas (recomendado)
 
-No necesitas instalar Rust ni compiladores. Descarga el binario de la última versión publicada en [Releases](https://github.com/hnslmejia-sudo/pentsts/releases/latest):
+No necesitas instalar Rust ni compiladores. Las releases publicadas por el workflow incluyen en el `.zip`/`.tar.xz` de cada plataforma la carpeta `herramientas/` con versiones fijas y verificadas por SHA256 de:
 
-- **Windows x64, PowerShell 5.1 o posterior.** Descarga `pentsts-x86_64-pc-windows-msvc.msi` desde Releases y ejecútalo, o pega este bloque completo en PowerShell:
+- `httpx` 1.13.1, `nuclei` 3.11.1, `katana` 1.9.0, `subfinder` 2.17.0, `ffuf` 2.3.0 y `gobuster` 3.8.2.
+- Plantillas básicas de Nuclei (`recursos/nuclei-templates`) y una lista de palabras común para `ffuf`/`gobuster`.
+- `pentsts` detecta automáticamente `herramientas/bin` junto al ejecutable (o en el directorio padre) y no requiere editar rutas. También puedes forzar la ubicación con la variable de entorno `PENTSTS_HERRAMIENTAS`.
 
-  ~~~powershell
-  & {
-      $ErrorActionPreference = 'Stop'
-      $instalador = Join-Path $env:TEMP ('pentsts-' + [guid]::NewGuid().ToString('N') + '.ps1')
-      try {
-          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/hnslmejia-sudo/pentsts/releases/latest/download/pentsts-installer.ps1' -OutFile $instalador -ErrorAction Stop
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $instalador
-          if ($LASTEXITCODE -ne 0) { throw "La instalacion fallo con codigo $LASTEXITCODE." }
-      }
-      finally {
-          if (Test-Path -LiteralPath $instalador) { Remove-Item -LiteralPath $instalador }
-      }
-  }
-  ~~~
-
-- **Linux y macOS:** usa el instalador:
-
-  ~~~sh
-  curl --proto '=https' --tlsv1.2 -LsSf https://github.com/hnslmejia-sudo/pentsts/releases/latest/download/pentsts-installer.sh | sh
-  ~~~
-
-Comprueba la instalación con `pentsts --version` y `pentsts --help`. Si PowerShell no encuentra `pentsts` después de instalarlo, abre una terminal nueva o comprueba que el directorio de instalación esté en `PATH` (en Windows suele ser `%USERPROFILE%\.cargo\bin`).
-
-Si ya clonaste el repositorio, también puedes instalar la última versión publicada mediante el script incluido:
+Instalación en Windows x64 (PowerShell 5.1 o posterior), descarga el paquete completo, verifica SHA256, instala `pentsts.exe` + `herramientas/` en `%LOCALAPPDATA%\pentsts\app` y añade el directorio al `PATH` del usuario:
 
 ~~~powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+& {
+    $ErrorActionPreference = 'Stop'
+    $script = Join-Path $env:TEMP ('pentsts-install-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/hnslmejia-sudo/pentsts/main/scripts/install-completo.ps1' -OutFile $script -ErrorAction Stop
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script
+        if ($LASTEXITCODE -ne 0) { throw "La instalacion fallo con codigo $LASTEXITCODE." }
+    }
+    finally {
+        if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script }
+    }
+}
 ~~~
 
-El flujo [Instalacion Windows](.github/workflows/install-windows.yml) comprueba la descarga, el instalador y la verificación de `--version` y `--help`.
+También puedes descargar manualmente `pentsts-x86_64-pc-windows-msvc.zip` desde [Releases](https://github.com/hnslmejia-sudo/pentsts/releases/latest), descomprimirlo y ejecutar `pentsts.exe` desde la carpeta extraída (conservando `herramientas/` al lado del ejecutable).
+
+En Linux y macOS, el instalador completo descarga el `.tar.xz` con herramientas incluidas, verifica SHA256, instala en `~/.local/share/pentsts/app` y crea el enlace `~/.local/bin/pentsts`:
+
+~~~sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/hnslmejia-sudo/pentsts/main/scripts/install-completo.sh | sh
+~~~
+
+Comprueba la instalación con `pentsts --version` y `pentsts --help`. Si PowerShell no encuentra `pentsts` después de instalarlo, abre una terminal nueva. El `.msi` y los instaladores `pentsts-installer.ps1`/`.sh` generados por cargo-dist instalan solo el ejecutable `pentsts`; para obtener el paquete con herramientas usa el instalador completo o el `.zip`/`.tar.xz`.
+
+Si ya clonaste el repositorio, los scripts incluidos `scripts/install-completo.ps1` y `scripts/install-completo.sh` hacen la misma instalación completa. El flujo [Instalacion Windows](.github/workflows/install-windows.yml) y las pruebas de cargo-dist verifican la descarga y el instalador.
 
 ### Desde el código fuente
 
@@ -63,13 +63,13 @@ El binario de `pentsts` no necesita Rust en tiempo de ejecución. Las herramient
 | Componente | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | `pentsts` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` |
-| Herramientas ProjectDiscovery (`httpx`, `nuclei`, `katana`, `subfinder`) | Binarios oficiales en `PATH` | Binarios oficiales en `PATH` | Binarios oficiales en `PATH` |
-| `nmap` | Instalador oficial de Nmap | Paquete `nmap` | `brew install nmap` |
-| `amass` | Binario de OWASP Amass o Go | Paquete/binario Amass | `brew install amass` |
-| `whatweb` | Ruby + `whatweb` disponible en `PATH` | Paquete `whatweb` | `gem install whatweb` |
+| `httpx`, `nuclei`, `katana`, `subfinder`, `ffuf`, `gobuster` | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) |
+| `nmap` | Instalador oficial de Nmap (externo opcional) | Paquete `nmap` (externo opcional) | `brew install nmap` (externo opcional) |
+| `amass` | Binario de OWASP Amass o Go (externo opcional) | Paquete/binario Amass | `brew install amass` |
+| `whatweb` | Ruby + `whatweb` disponible en `PATH` (externo opcional) | Paquete `whatweb` | `gem install whatweb` |
 | `testssl.sh` | Entorno bash/openssl (Git Bash, WSL o MSYS2) | `testssl.sh` con `bash` y `openssl` | `testssl.sh` con `bash` y `openssl` |
-| `nikto` | Perl + `nikto` en `PATH` | Paquete `nikto` | `brew install nikto` |
-| `ffuf`, `gobuster` | Binarios oficiales + archivo de palabras | Binarios oficiales + archivo de palabras | Binarios oficiales + archivo de palabras |
+| `nikto` | Perl + `nikto` en `PATH` (externo opcional) | Paquete `nikto` | `brew install nikto` |
+| `ffuf`, `gobuster` | Incluidos; deshabilitados por defecto hasta que quieras usarlos | Incluidos; deshabilitados por defecto | Incluidos; deshabilitados por defecto |
 | `zap-pasivo`, `zap-activo` | ZAP instalado y wrapper configurable con Python/Java | ZAP + wrapper configurable | ZAP + wrapper configurable |
 | `sqlmap` | Python + SQLMap en `PATH` | Paquete/binario SQLMap | `brew install sqlmap` |
 | `metasploit` | No disponible de forma nativa; usar WSL/contenedor | Paquete Metasploit Framework | Paquete/instalador oficial |
@@ -82,9 +82,10 @@ Los clientes HTTP internos usan `rustls`; no necesitan OpenSSL del sistema para 
 
 ~~~powershell
 pentsts config target http://127.0.0.1:3000
-Copy-Item .\herramientas.ejemplo.toml .\herramientas.toml
 pentsts run
 ~~~
+
+Si instalaste el paquete completo no necesitas copiar `herramientas.ejemplo.toml`: los valores predeterminados detectan automáticamente las herramientas incluidas (`httpx`, `nuclei` con sus plantillas, `katana`, `subfinder` y, si las habilitas, `ffuf`/`gobuster` con la lista común). Copia `herramientas.ejemplo.toml` como `herramientas.toml` solo si quieres personalizar rutas, argumentos, timeouts o activar herramientas adicionales del sistema.
 
 `pentsts run` sin `--manifest`:
 
@@ -159,7 +160,7 @@ vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 | --- | --- |
 | `habilitada` | Activa o desactiva la operación. Si se omite, CLI/API/interno quedan activos y manual/exportación no. |
 | `ruta` | Programa o ruta del ejecutable; si se omite se usa la clave de la herramienta. |
-| `argumentos` | Lista de argumentos separados. Si se omite se usan los predeterminados del catálogo. Se sustituyen `{url}`, `{host}`, `{puerto}`, `{dominio}` y `{salida}` sin pasar por un shell. |
+| `argumentos` | Lista de argumentos separados. Si se omite se usan los predeterminados del catálogo. Se sustituyen `{url}`, `{host}`, `{puerto}`, `{dominio}`, `{salida}` y `{recursos}` (carpeta `herramientas/` empaquetada) sin pasar por un shell. |
 | `timeout_segundos` | Tiempo máximo de la operación (por defecto 60). Al vencer se termina el árbol de procesos. |
 | `limite_salida_bytes` | Máximo guardado de stdout/stderr (por defecto 1048576); el resto se drena para evitar bloqueos y se marca salida truncada. |
 | `version_minima` | Versión mínima esperada; se verifica con `--version` y, si no se puede comprobar o es menor, la operación se omite como incompatible. |
@@ -268,7 +269,9 @@ cargo test
 cargo build --locked
 ~~~
 
-La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herramienta ausente, versión incompatible, argumentos redactados), respuestas HTTP locales y redirecciones fuera de alcance, validación de alcance y exclusiones, planificación autónoma, restricciones de SQLMap, cálculo CVSS, persistencia de artefactos, modo de importación y fallo/éxito de OpenCode. La distribución usa `cargo-dist` y GitHub Actions (`.github/workflows/release.yml`).
+La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herramienta ausente, versión incompatible, argumentos redactados), respuestas HTTP locales y redirecciones fuera de alcance, validación de alcance y exclusiones, planificación autónoma, restricciones de SQLMap, cálculo CVSS, persistencia de artefactos, modo de importación, resolución de herramientas empaquetadas y fallo/éxito de OpenCode. La distribución usa `cargo-dist` y GitHub Actions (`.github/workflows/release.yml`).
+
+El empaquetado de herramientas se realiza en `.github/build-setup.yml` mediante `scripts/preparar_herramientas.py`: descarga versiones fijas con SHA256, extrae los binarios en `herramientas/bin`, copia las plantillas de `recursos/nuclei-templates` y la lista común, y `dist-workspace.toml` incluye esa carpeta en los archivos `.zip`/`.tar.xz` de cada target. Para regenerar la configuración de cargo-dist localmente usa `dist generate`.
 
 **Alcance de la verificación:** la compilación, las pruebas unitarias y el flujo CLI se verificaron en local con ejecutables simulados y un servidor HTTP local. Las herramientas externas reales (Nmap, Nuclei, ZAP, SQLMap, Metasploit, etc.) no se ejecutaron contra objetivos reales en este entorno; sus plantillas de argumentos y parsers deben contrastarse con las versiones instaladas en cada equipo antes de un uso autorizado.
 
@@ -283,6 +286,9 @@ La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herr
 | `catalogo.rs`, `herramientas.rs` | Catálogo de capacidades y parsers de evidencias. |
 | `ejecutor.rs`, `orquestador.rs` | Procesos controlados, concurrencia, cadena de agentes y cierre. |
 | `agentes.rs`, `evaluacion.rs`, `cvss.rs`, `opencode.rs` | Análisis/validación/síntesis, informe, CVSS y adaptador OpenCode. |
+| `scripts/preparar_herramientas.py`, `.github/build-setup.yml` | Descarga y empaqueta herramientas portables verificadas en las releases. |
+| `scripts/install-completo.ps1`, `scripts/install-completo.sh` | Instaladores del paquete completo con herramientas incluidas. |
+| `recursos/nuclei-templates/` | Plantillas básicas empaquetadas para Nuclei. |
 
 ## Uso responsable
 

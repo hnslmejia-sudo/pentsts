@@ -17,3 +17,7 @@ install-path = "CARGO_HOME"
 hosting = "github"
 # Whether to install an updater program
 install-updater = false
+# Pasos previos a `dist build` para descargar y verificar herramientas portables
+github-build-setup = "../build-setup.yml"
+# Incluir la carpeta generada con las herramientas en los archivos de la release
+include = ["herramientas"]

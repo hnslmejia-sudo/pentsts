@@ -1,0 +1,11 @@
+- name: Preparar herramientas empaquetadas
+  shell: bash
+  env:
+    PENTSTS_TARGETS: ${{ join(matrix.targets, ' ') }}
+  run: |
+    PY=python3
+    if [ "$RUNNER_OS" = "Windows" ]; then
+      PY=python
+    fi
+    TARGET=$(printf '%s' "$PENTSTS_TARGETS" | awk '{print $1}')
+    "$PY" scripts/preparar_herramientas.py --target "$TARGET" --dest herramientas

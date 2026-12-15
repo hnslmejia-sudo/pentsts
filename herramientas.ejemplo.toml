@@ -2,7 +2,7 @@
 # Copia este archivo como `herramientas.toml` en el directorio actual o en el
 # directorio de configuración del usuario (en Windows: %APPDATA%\pentsts\herramientas.toml).
 # Cada herramienta usa programa y argumentos separados (sin shell).
-# Marcadores disponibles: {url}, {host}, {puerto}, {dominio}, {salida}.
+# Marcadores disponibles: {url}, {host}, {puerto}, {dominio}, {salida}, {recursos}.
 
 [ajustes]
 # Operaciones simultáneas (1..=4). Se recomienda 1 para reducir carga y ruido.
@@ -82,23 +82,23 @@ limite_salida_bytes = 1048576
 [herramientas."nuclei"]
 habilitada = true
 ruta = "nuclei"
-argumentos = ["-u", "{url}", "-jsonl", "-silent", "-no-color"]
+argumentos = ["-u", "{url}", "-jsonl", "-silent", "-no-color", "-duc", "-no-interactsh", "-timeout", "5", "-retries", "0"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
 
 [herramientas."ffuf"]
 habilitada = false
 ruta = "ffuf"
-# Ajusta la lista de palabras antes de habilitar ffuf.
-argumentos = ["-u", "{url}", "-w", "palabras.txt", "-of", "json", "-o", "{salida}", "-s"]
+# Usa la lista incluida en el paquete o ajusta la ruta antes de habilitar ffuf.
+argumentos = ["-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-of", "json", "-o", "{salida}", "-s"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
 
 [herramientas."gobuster"]
 habilitada = false
 ruta = "gobuster"
-# Ajusta la lista de palabras antes de habilitar gobuster.
-argumentos = ["dir", "-u", "{url}", "-w", "palabras.txt", "-q", "-o", "{salida}"]
+# Usa la lista incluida en el paquete o ajusta la ruta antes de habilitar gobuster.
+argumentos = ["dir", "-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-q", "-o", "{salida}"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
 

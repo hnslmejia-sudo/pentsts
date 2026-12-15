@@ -127,6 +127,17 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
+      - name: "Preparar herramientas empaquetadas"
+        run: |
+          PY=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            PY=python
+          fi
+          TARGET=$(printf '%s' "$PENTSTS_TARGETS" | awk '{print $1}')
+          "$PY" scripts/preparar_herramientas.py --target "$TARGET" --dest herramientas
+        shell: "bash"
+        env:
+          "PENTSTS_TARGETS": "${{ join(matrix.targets, ' ') }}"
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest

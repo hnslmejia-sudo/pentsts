@@ -1,0 +1,20 @@
+id: dotenv-file-exposure
+
+info:
+  name: Archivo .env expuesto
+  author: pentsts
+  severity: high
+  description: El archivo .env responde 200 y contiene asignaciones típicas de configuración sensible.
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/.env"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: regex
+        regex:
+          - "(?i)(DB_PASSWORD|API_KEY|SECRET_KEY|APP_KEY)="
