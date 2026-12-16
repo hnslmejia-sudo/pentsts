@@ -206,7 +206,7 @@ El informe muestra:
 
 ### OpenCode
 
-La coordinación y el informe se generan siempre en Rust. Si hay modelo configurado y evidencias, se envían como máximo 30 evidencias resumidas (identificador y observación ya recortada) a OpenCode para obtener un resumen complementario. Se registra el consumo de tokens disponible (`uso_ia`) en el informe. Si OpenCode falla o no hay credencial, se conserva el análisis determinista y se añade una limitación. El texto del modelo se presenta como análisis complementario **sujeto a validación** y no crea hallazgos confirmados por sí solo. El archivo Markdown guardado automáticamente en Descargas incluye este resumen en su propia sección cuando está disponible.
+La coordinación y el informe se generan siempre en Rust. Si hay modelo configurado y evidencias, se envían como máximo 30 evidencias resumidas (identificador y observación ya recortada) a OpenCode para obtener un resumen complementario. El cliente envía su propio User-Agent y una cabecera `x-opencode-session` estable durante la ejecución (requisito de OpenCode Go). Se registra el consumo de tokens disponible (`uso_ia`) en el informe. Si OpenCode falla o no hay credencial, se conserva el análisis determinista y se añade una limitación con el código y el mensaje devuelto por el servidor. El texto del modelo se presenta como análisis complementario **sujeto a validación** y no crea hallazgos confirmados por sí solo. El archivo Markdown guardado automáticamente en Descargas incluye este resumen en su propia sección cuando está disponible.
 
 ## Modo de importación (`--manifest`)
 
