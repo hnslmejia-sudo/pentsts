@@ -23,6 +23,36 @@ $base = if ($Version -eq "latest") {
 $zipName = "pentsts-x86_64-pc-windows-msvc.zip"
 $tmp = Join-Path $env:TEMP ("pentsts-install-" + [guid]::NewGuid().ToString("N"))
 
+function Descargar-ConReintentos {
+    param([string]$Url, [string]$Destino)
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($null -ne $curl) {
+        $ultimoCodigo = 1
+        for ($intento = 1; $intento -le 6; $intento++) {
+            & $curl.Source --fail --location --silent --show-error --connect-timeout 30 --speed-time 60 --speed-limit 1024 --continue-at - --output $Destino $Url 2>$null
+            $ultimoCodigo = $LASTEXITCODE
+            if ($ultimoCodigo -eq 0) { return }
+            if ($ultimoCodigo -eq 33) {
+                # El archivo parcial no se puede reanudar; reiniciar la descarga.
+                Remove-Item -Force $Destino -ErrorAction SilentlyContinue
+            }
+            if ($intento -lt 6) { Start-Sleep -Seconds ([Math]::Min(10, $intento * 2)) }
+        }
+        throw "No se pudo descargar $Url tras 6 intentos (curl codigo $ultimoCodigo)."
+    }
+    $ultimoError = $null
+    for ($intento = 1; $intento -le 4; $intento++) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destino -TimeoutSec 300 -ErrorAction Stop
+            return
+        } catch {
+            $ultimoError = $_
+            if ($intento -lt 4) { Start-Sleep -Seconds ($intento * 2) }
+        }
+    }
+    throw "No se pudo descargar $Url tras 4 intentos: $ultimoError"
+}
+
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -30,8 +60,8 @@ try {
     $zipPath = Join-Path $tmp $zipName
     $shaPath = Join-Path $tmp "$zipName.sha256"
     Write-Host "Descargando pentsts $Version (con herramientas incluidas)..."
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$zipName" -OutFile $zipPath
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$zipName.sha256" -OutFile $shaPath
+    Descargar-ConReintentos -Url "$base/$zipName" -Destino $zipPath
+    Descargar-ConReintentos -Url "$base/$zipName.sha256" -Destino $shaPath
 
     $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
     $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
