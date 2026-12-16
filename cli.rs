@@ -617,7 +617,11 @@ mod pruebas_revision {
             None,
         )
         .unwrap();
-        informe.resumen_ia = Some("texto que no debe incluirse en el Markdown".into());
+        informe.resumen_ia = Some("resumen de OpenCode para el informe".into());
+        informe.uso_ia = Some(crate::dominio::UsoTokensInforme {
+            input_tokens: 12,
+            output_tokens: 7,
+        });
 
         let descargas = dir.path().join("Descargas");
         let ruta = guardar_informe_markdown_en(&informe, &descargas).unwrap();
@@ -632,8 +636,9 @@ mod pruebas_revision {
         assert!(contenido.contains("## Cobertura"));
         assert!(contenido.contains("## Hallazgos"));
         assert!(contenido.contains("Estado HTTP: 200"));
-        assert!(!contenido.contains("texto que no debe incluirse"));
-        assert!(!contenido.contains("OpenCode"));
+        assert!(contenido.contains("## Resumen de OpenCode"));
+        assert!(contenido.contains("resumen de OpenCode para el informe"));
+        assert!(contenido.contains("12 tokens de entrada, 7 de salida"));
 
         let segunda = guardar_informe_markdown_en(&informe, &descargas).unwrap();
         assert_ne!(ruta, segunda);

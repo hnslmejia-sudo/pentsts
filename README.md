@@ -190,7 +190,7 @@ Se usan parsers para `http-head`, `whois-rdap`, `webanalyze`, `subfinder`, `http
 
 ## Evidencias, informe y persistencia
 
-Cada ejecución de `pentsts run` guarda automáticamente un informe en Markdown en la carpeta de Descargas del usuario (en Windows `%USERPROFILE%\Downloads\pentsts-informe-<fecha>-<host>.md`; si el nombre ya existe añade `-2`, `-3`, etc.). El informe es siempre determinista, generado a partir de las evidencias y la evaluación de `pentsts`, y no incluye el resumen de OpenCode. Puede cambiarse la carpeta de destino con la variable de entorno `PENTSTS_DESCARGAS`.
+Cada ejecución de `pentsts run` guarda automáticamente un informe en Markdown en la carpeta de Descargas del usuario (en Windows `%USERPROFILE%\Downloads\pentsts-informe-<fecha>-<host>.md`; si el nombre ya existe añade `-2`, `-3`, etc.). La base del informe es siempre determinista, generada a partir de las evidencias y la evaluación de `pentsts`. Si hay un modelo de OpenCode configurado y hubo evidencias, el Markdown incluye además una sección **Resumen de OpenCode** marcada como análisis complementario sujeto a validación. Puede cambiarse la carpeta de destino con la variable de entorno `PENTSTS_DESCARGAS`.
 
 Cada ejecución se guarda además en `%LOCALAPPDATA%\pentsts\ejecuciones\ejecucion-<id>.json` en Windows (directorio local de datos del usuario en otros sistemas). Los artefactos de cada operación se guardan en `ejecuciones/ejecucion-<id>/tarea-<n>.stdout.txt`, `.stderr.txt` y `.resultado.txt` cuando la herramienta escribe un archivo de salida.
 
@@ -206,7 +206,7 @@ El informe muestra:
 
 ### OpenCode
 
-La coordinación y el informe se generan siempre en Rust. Si hay modelo configurado y evidencias, se envían como máximo 30 evidencias resumidas (identificador y observación ya recortada) a OpenCode para obtener un resumen complementario. Se registra el consumo de tokens disponible (`uso_ia`) en el informe. Si OpenCode falla o no hay credencial, se conserva el análisis determinista y se añade una limitación. El texto del modelo se presenta como análisis complementario **sujeto a validación** y no crea hallazgos confirmados por sí solo. El archivo Markdown guardado automáticamente en Descargas es siempre el informe determinista y no usa OpenCode.
+La coordinación y el informe se generan siempre en Rust. Si hay modelo configurado y evidencias, se envían como máximo 30 evidencias resumidas (identificador y observación ya recortada) a OpenCode para obtener un resumen complementario. Se registra el consumo de tokens disponible (`uso_ia`) en el informe. Si OpenCode falla o no hay credencial, se conserva el análisis determinista y se añade una limitación. El texto del modelo se presenta como análisis complementario **sujeto a validación** y no crea hallazgos confirmados por sí solo. El archivo Markdown guardado automáticamente en Descargas incluye este resumen en su propia sección cuando está disponible.
 
 ## Modo de importación (`--manifest`)
 

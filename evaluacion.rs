@@ -682,8 +682,25 @@ pub fn presentar_informe_markdown(informe: &Informe) -> String {
         String::new(),
         linea(&informe.alcance_real),
         String::new(),
-        "## Cobertura".into(),
     ];
+    if let Some(texto) = &informe.resumen_ia {
+        md.push("## Resumen de OpenCode (análisis complementario sujeto a validación)".into());
+        md.push(String::new());
+        md.push("_Resumen generado por OpenCode a partir de las evidencias. No sustituye al informe determinista ni confirma hallazgos por sí solo._".into());
+        md.push(String::new());
+        for linea_resumen in texto.lines() {
+            md.push(linea(linea_resumen));
+        }
+        if let Some(uso) = informe.uso_ia {
+            md.push(String::new());
+            md.push(format!(
+                "_Consumo OpenCode: {} tokens de entrada, {} de salida._",
+                uso.input_tokens, uso.output_tokens
+            ));
+        }
+        md.push(String::new());
+    }
+    md.push("## Cobertura".into());
 
     let mut con_resultados = Vec::new();
     let mut sin_hallazgos = Vec::new();
@@ -918,7 +935,7 @@ pub fn presentar_informe_markdown(informe: &Informe) -> String {
     md.push(String::new());
     md.push("---".into());
     md.push(String::new());
-    md.push("_Informe determinista generado por pentsts. Los hallazgos de escáneres quedan pendientes de validación y no constituyen vulnerabilidades confirmadas._".into());
+    md.push("_Informe generado por pentsts. Los hallazgos de escáneres quedan pendientes de validación y no constituyen vulnerabilidades confirmadas._".into());
     md.push(String::new());
     md.join("\n")
 }
