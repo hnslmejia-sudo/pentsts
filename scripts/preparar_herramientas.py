@@ -98,6 +98,32 @@ VERSIONES = {
             "macos_arm64": ("gobuster_Darwin_arm64.tar.gz", "dc37fdfcb67db44e90f54db785218e2ed4ba4fe7552979f9032c6cc8df93d94e"),
         },
     },
+    "webanalyze": {
+        "version": "0.4.6",
+        "tag": "v0.4.6",
+        "repo": "rverton/webanalyze",
+        "formato": "mixto",
+        "assets": {
+            "windows_amd64": ("webanalyze_Windows_x86_64.zip", "08c4e24636ebcf5a7e7e21af6ab8c1875133a2520f5a987371fafe26bbed1f00"),
+            "linux_amd64": ("webanalyze_Linux_x86_64.tar.gz", "edeb0610d4f8045b88391a2ef962968b83657746d36e954dccf70d2734758ed5"),
+            "linux_arm64": ("webanalyze_Linux_arm64.tar.gz", "fb480490069bad9fc6f339c731d90ae153c13255a3704aca4aeb3024fac7cb55"),
+            "macos_amd64": ("webanalyze_Darwin_x86_64.tar.gz", "7e311e213415c612f3d76d992c3924bd30e0ccfc0d04dae1ce378cc836b2f291"),
+            "macos_arm64": ("webanalyze_Darwin_arm64.tar.gz", "e83f9e0dc0af3a5a188a160b5fafca10ffc6489904ce7dab884cde5f52a498fd"),
+        },
+    },
+    "naabu": {
+        "version": "2.8.0",
+        "tag": "v2.8.0",
+        "repo": "projectdiscovery/naabu",
+        "formato": "zip",
+        "assets": {
+            "windows_amd64": ("naabu_2.8.0_windows_amd64.zip", "ac93f42a05882be3c15dd19e367cd0776ca083af5f9ba1777b0b34c225207ef3"),
+            "linux_amd64": ("naabu_2.8.0_linux_amd64.zip", "6b93fd5d512fc571398cc1c3aae47afcd8573741a4cb9245ff6b30e88700b2e7"),
+            "linux_arm64": ("naabu_2.8.0_linux_arm64.zip", "855d3d383183ff9d8549f889cfb4c0530882942973d1dfa7a19d34c0345901dc"),
+            "macos_amd64": ("naabu_2.8.0_macOS_amd64.zip", "340acac0dfc54e0f6eca9ee371dade2d37bf10c70174807845971081e64f6a1f"),
+            "macos_arm64": ("naabu_2.8.0_macOS_arm64.zip", "1dddd4c93416643fcdf7c553cb49bd31c9108d00a391fd2bdfc92e448e081e0e"),
+        },
+    },
 }
 
 TARGETS = {
@@ -217,6 +243,13 @@ def copiar_plantillas(destino: Path) -> None:
     shutil.copytree(origen, destino)
 
 
+def copiar_tecnologias(destino: Path) -> None:
+    origen = Path(__file__).resolve().parent.parent / "recursos" / "technologies.json"
+    if not origen.is_file():
+        raise SystemExit(f"No se encontró el catálogo de tecnologías: {origen}")
+    shutil.copy2(origen, destino)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", required=True, help="Triple Rust destino")
@@ -250,8 +283,12 @@ def main() -> int:
 
     if not args.sin_plantillas:
         copiar_plantillas(destino / "nuclei-templates")
-        lineas_version.append("nuclei-templates=pentsts-1")
-        print("  nuclei-templates básicas listas", flush=True)
+        lineas_version.append("nuclei-templates=pentsts-2")
+        print("  nuclei-templates curadas listas", flush=True)
+
+    copiar_tecnologias(destino / "technologies.json")
+    lineas_version.append("technologies.json=webanalyze-0.4.6")
+    print("  technologies.json listo", flush=True)
 
     wordlists = destino / "wordlists"
     wordlists.mkdir(parents=True, exist_ok=True)

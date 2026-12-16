@@ -14,6 +14,16 @@ pub const LIMITE_SALIDA_DEFECTO: usize = 1_048_576;
 pub const TIMEOUT_DEFECTO_SEGUNDOS: u64 = 60;
 pub const CONCURRENCIA_MAXIMA: usize = 4;
 
+/// Tiempo máximo por defecto según la herramienta. Las herramientas de
+/// enumeración y fuzzing reciben más margen que las comprobaciones puntuales.
+pub fn timeout_por_defecto(clave: &str) -> u64 {
+    match clave {
+        "nuclei" | "ffuf" | "gobuster" => 300,
+        "subfinder" | "naabu" => 120,
+        _ => TIMEOUT_DEFECTO_SEGUNDOS,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AjustesGenerales {
@@ -165,10 +175,7 @@ impl ConfigHerramientas {
             !matches!(
                 definicion.capacidad,
                 crate::dominio::Capacidad::Manual | crate::dominio::Capacidad::Exportacion
-            ) && !matches!(
-                clave,
-                "ffuf" | "gobuster" | "sqlmap" | "metasploit" | "cvss"
-            )
+            ) && !matches!(clave, "sqlmap" | "metasploit")
         });
         if parcial.timeout_segundos == Some(0) {
             return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
@@ -202,7 +209,9 @@ impl ConfigHerramientas {
             habilitada,
             ruta,
             argumentos,
-            timeout_segundos: parcial.timeout_segundos.unwrap_or(TIMEOUT_DEFECTO_SEGUNDOS),
+            timeout_segundos: parcial
+                .timeout_segundos
+                .unwrap_or_else(|| timeout_por_defecto(clave)),
             limite_salida_bytes: parcial.limite_salida_bytes.unwrap_or(LIMITE_SALIDA_DEFECTO),
             version_minima: parcial.version_minima,
             endpoints_autorizados: parcial.endpoints_autorizados,
@@ -302,10 +311,7 @@ pub fn ejemplo_toml() -> String {
             continue;
         }
         salida.push_str(&format!("[herramientas.\"{}\"]\n", definicion.clave));
-        let habilitada = !matches!(
-            definicion.clave,
-            "ffuf" | "gobuster" | "sqlmap" | "metasploit" | "cvss"
-        );
+        let habilitada = !matches!(definicion.clave, "sqlmap" | "metasploit");
         salida.push_str(&format!("habilitada = {habilitada}\n"));
         if definicion.clave == "http-head" {
             salida.push_str("# Comprobación interna; no necesita ejecutable.\n\n");
@@ -321,7 +327,10 @@ pub fn ejemplo_toml() -> String {
         salida.push_str(&format!("argumentos = [{args}]\n"));
         salida.push_str(&format!(
             "timeout_segundos = {}\n",
-            if definicion.clave == "nuclei" {
+            if definicion.clave == "nuclei"
+                || definicion.clave == "ffuf"
+                || definicion.clave == "gobuster"
+            {
                 300
             } else {
                 120
@@ -388,7 +397,10 @@ mod pruebas {
                 .endpoints_autorizados
                 .is_empty()
         );
-        assert!(!config.resolver("ffuf").unwrap().habilitada);
+        assert!(config.resolver("ffuf").unwrap().habilitada);
+        assert!(config.resolver("gobuster").unwrap().habilitada);
+        assert!(!config.resolver("sqlmap").unwrap().habilitada);
+        assert!(!config.resolver("metasploit").unwrap().habilitada);
     }
 
     #[test]
@@ -413,8 +425,8 @@ mod pruebas {
             "/ruta/propia/httpx"
         );
         assert_eq!(
-            elegir_ruta_herramienta("nmap", None, Some(&recursos)),
-            "nmap"
+            elegir_ruta_herramienta("naabu", None, Some(&recursos)),
+            "naabu"
         );
         assert!(directorio_herramientas_en(dir.path()).is_none());
         std::fs::create_dir_all(dir.path().join("herramientas/bin")).unwrap();
@@ -428,6 +440,8 @@ mod pruebas {
         assert!(config.herramientas.contains_key("httpx"));
         assert!(config.herramientas.contains_key("http-head"));
         assert!(!config.herramientas.contains_key("burp-community"));
-        assert!(!config.herramientas["ffuf"].habilitada.unwrap_or(false));
+        assert!(config.herramientas["ffuf"].habilitada.unwrap_or(false));
+        assert!(config.herramientas["gobuster"].habilitada.unwrap_or(false));
+        assert!(!config.herramientas["sqlmap"].habilitada.unwrap_or(true));
     }
 }

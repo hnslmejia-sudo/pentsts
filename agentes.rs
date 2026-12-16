@@ -199,13 +199,21 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
                 | "sqlmap"
                 | "metasploit"
         ) {
+            let planteamiento = if evidencia.fuente == "nuclei" {
+                let observacion: String = evidencia.observacion.chars().take(400).collect();
+                format!(
+                    "Posible hallazgo detectado por nuclei: {observacion}. Requiere validación manual."
+                )
+            } else {
+                format!(
+                    "Revisar las observaciones declaradas por {} en {}.",
+                    evidencia.fuente, evidencia.id
+                )
+            };
             hipotesis.push(Hipotesis {
                 origen: evidencia.id,
                 activo: evidencia.activo.clone(),
-                planteamiento: format!(
-                    "Revisar las observaciones declaradas por {} en {}.",
-                    evidencia.fuente, evidencia.id
-                ),
+                planteamiento,
                 severidad: severidad_observacion(&evidencia.fuente, &evidencia.observacion),
             });
         }

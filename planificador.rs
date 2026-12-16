@@ -187,7 +187,7 @@ pub fn planificar_autonoma(
                 "Se omite porque el alcance tiene exclusiones y {} no ofrece controles suficientes para respetarlas.",
                 definicion.clave
             ));
-        } else if matches!(definicion.clave, "whois-rdap" | "subfinder" | "amass") && es_ip {
+        } else if matches!(definicion.clave, "whois-rdap" | "subfinder") && es_ip {
             nota =
                 Some("La operación requiere un dominio y el objetivo es una dirección IP.".into());
         } else if definicion.clave == "sqlmap" {

@@ -518,7 +518,7 @@ pub fn ejecutar_revision_autonoma(
                 let inicio = ahora();
                 let reloj = Reloj(Instant::now());
                 match consultar_rdap(&importacion.activo) {
-                    Ok(bytes) => {
+                    Ok((bytes, url_consultada, dominio_consultado)) => {
                         let stdout_ref = almacenamiento
                             .guardar_artefacto(
                                 id_ejecucion,
@@ -535,14 +535,16 @@ pub fn ejecutar_revision_autonoma(
                             solicitud.max_muestra,
                         ) {
                             Ok(resumen) => {
-                                registro.evidencias.push(resumen.evidencia.clone());
+                                let con_observaciones = resumen.observaciones_unicas > 0;
+                                if con_observaciones {
+                                    registro.evidencias.push(resumen.evidencia.clone());
+                                }
                                 fuentes_importadas.push(resumen);
                                 let detalle = DetalleOperacion {
                                     herramienta: clave.clone(),
                                     version: None,
                                     argumentos: vec![format!(
-                                        "GET https://rdap.org/domain/{}",
-                                        importacion.activo
+                                        "GET {url_consultada} (dominio consultado: {dominio_consultado})"
                                     )],
                                     inicio,
                                     fin: ahora(),
@@ -558,7 +560,7 @@ pub fn ejecutar_revision_autonoma(
                                     tarea.id,
                                     EstadoTarea::Completada,
                                     Some(detalle),
-                                    Some(IdEvidencia::nuevo(tarea.id.valor())),
+                                    con_observaciones.then(|| IdEvidencia::nuevo(tarea.id.valor())),
                                 )?;
                             }
                             Err(error) => {
@@ -770,26 +772,96 @@ impl RelojExt for Reloj {
     }
 }
 
-fn consultar_rdap(dominio: &str) -> Result<Vec<u8>, String> {
+/// Consulta RDAP del dominio registrado correspondiente al host indicado.
+/// Usa el bootstrap de IANA para localizar el servidor del TLD y prueba
+/// primero el host completo y luego sus sufijos hasta dos etiquetas, ya que
+/// los subdominios (por ejemplo `x.web.app`) no existen como dominios RDAP.
+fn consultar_rdap(dominio: &str) -> Result<(Vec<u8>, String, String), String> {
     let cliente = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
+        .user_agent("pentsts/0.5 (+https://github.com/hnslmejia-sudo/pentsts)")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!("https://rdap.org/domain/{dominio}");
+    let host = dominio.trim().trim_end_matches('.').to_ascii_lowercase();
+    let etiquetas: Vec<&str> = host.split('.').filter(|e| !e.is_empty()).collect();
+    if etiquetas.len() < 2 {
+        return Err("El activo no es un dominio consultable por RDAP".into());
+    }
+    let tld = etiquetas[etiquetas.len() - 1];
+    let base = base_rdap(&cliente, tld);
+    let mut candidatos = Vec::new();
+    for inicio in 0..=(etiquetas.len() - 2) {
+        let candidato = etiquetas[inicio..].join(".");
+        if !candidatos.contains(&candidato) {
+            candidatos.push(candidato);
+        }
+    }
+    let mut ultimo_error = String::from("sin respuesta RDAP");
+    for candidato in candidatos {
+        let url = match &base {
+            Some(base) => format!("{}/domain/{candidato}", base.trim_end_matches('/')),
+            None => format!("https://rdap.org/domain/{candidato}"),
+        };
+        match cliente
+            .get(&url)
+            .header("Accept", "application/rdap+json")
+            .send()
+        {
+            Ok(respuesta) if respuesta.status().is_success() => {
+                let bytes = respuesta.bytes().map_err(|e| e.to_string())?;
+                if bytes.len() > 1_048_576 {
+                    return Err("Respuesta RDAP demasiado grande".into());
+                }
+                if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                    ultimo_error = "respuesta RDAP vacía".into();
+                    continue;
+                }
+                return Ok((bytes.to_vec(), url, candidato));
+            }
+            Ok(respuesta) => {
+                ultimo_error = format!("HTTP {}", respuesta.status().as_u16());
+                if matches!(respuesta.status().as_u16(), 400 | 404) {
+                    continue;
+                }
+                break;
+            }
+            Err(error) => {
+                ultimo_error = format!("{}", error.without_url());
+                break;
+            }
+        }
+    }
+    Err(ultimo_error)
+}
+
+fn base_rdap(cliente: &reqwest::blocking::Client, tld: &str) -> Option<String> {
     let respuesta = cliente
-        .get(&url)
+        .get("https://data.iana.org/rdap/dns.json")
+        .timeout(Duration::from_secs(5))
         .send()
-        .map_err(|e| format!("{}", e.without_url()))?;
+        .ok()?;
     if !respuesta.status().is_success() {
-        return Err(format!("HTTP {}", respuesta.status().as_u16()));
+        return None;
     }
-    let bytes = respuesta.bytes().map_err(|e| e.to_string())?;
-    if bytes.len() > 1_048_576 {
-        return Err("Respuesta RDAP demasiado grande".into());
+    let bootstrap: serde_json::Value = respuesta.json().ok()?;
+    for servicio in bootstrap.get("services")?.as_array()? {
+        let tlds = servicio.get(0)?.as_array()?;
+        if tlds
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(|t| t.eq_ignore_ascii_case(tld))
+        {
+            return servicio
+                .get(1)?
+                .as_array()?
+                .first()?
+                .as_str()
+                .map(str::to_owned);
+        }
     }
-    Ok(bytes.to_vec())
+    None
 }
 
 struct Trabajo {
@@ -869,8 +941,10 @@ fn preparar_trabajo_cli(
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| ".".to_owned());
+    let url_fuzz = format!("{}/FUZZ", activo.trim_end_matches('/'));
     let valores = vec![
         ("url", activo.to_owned()),
+        ("url_fuzz", url_fuzz),
         ("host", host.clone()),
         ("puerto", puerto.clone()),
         ("dominio", host),
@@ -893,6 +967,16 @@ fn preparar_trabajo_cli(
             }
         }
     }
+    if resuelta.clave == "gobuster"
+        && !argumentos
+            .iter()
+            .any(|a| a == "--exclude-length" || a == "--xl" || a.starts_with("--exclude-length="))
+    {
+        if let Some(longitud) = longitud_respuesta_comodin(&url, alcance) {
+            argumentos.push("--exclude-length".into());
+            argumentos.push(longitud.to_string());
+        }
+    }
     if resuelta.clave == "sqlmap" {
         validar_sqlmap_seguro(&argumentos)?;
     }
@@ -908,6 +992,37 @@ fn preparar_trabajo_cli(
         usa_archivo,
         ruta_salida,
     })
+}
+
+/// Detecta respuestas comodin (por ejemplo una SPA que devuelve 200 para
+/// cualquier ruta) para que Gobuster pueda excluir esa longitud y no fallar.
+fn longitud_respuesta_comodin(url: &url::Url, alcance: &AlcanceValidado) -> Option<usize> {
+    let mut sonda = url.clone();
+    let base = url.path().trim_end_matches('/');
+    let token = format!(
+        "pentsts-comodin-{:x}{:x}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos(),
+        std::process::id()
+    );
+    sonda.set_path(&format!("{base}/{token}"));
+    sonda.set_query(None);
+    alcance.validar_url(sonda.as_str(), true).ok()?;
+    let cliente = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .user_agent("pentsts/0.5 (+https://github.com/hnslmejia-sudo/pentsts)")
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let respuesta = cliente.get(sonda).send().ok()?;
+    if !respuesta.status().is_success() {
+        return None;
+    }
+    let bytes = respuesta.bytes().ok()?;
+    if bytes.is_empty() || bytes.len() > 5_000_000 {
+        return None;
+    }
+    Some(bytes.len())
 }
 
 fn script_metasploit(modulos: &[String], activo: &str, puerto: &str) -> Result<String, String> {
@@ -976,25 +1091,63 @@ fn ejecutar_trabajo(trabajo: Trabajo, pausa: Duration) -> ResultadoTrabajo {
             salida: None,
         };
     }
-    let version = match ejecutor::detectar_version(&trabajo.programa, &CANCELADO) {
-        Ok(v) => v,
-        Err(ErrorLanzamiento::Ausente(detalle)) => {
-            return ResultadoTrabajo {
-                trabajo,
-                version: None,
-                estado: EstadoOperacion::Ausente,
-                motivo: Some(format!("Herramienta ausente: {detalle}")),
-                salida: None,
-            };
+    let clave_trabajo = trabajo
+        .tarea
+        .importacion
+        .as_ref()
+        .map(|i| i.herramienta.as_str())
+        .unwrap_or("");
+    let version = if clave_trabajo == "webanalyze" {
+        // webanalyze no expone una opción --version; se comprueba que el
+        // ejecutable exista sin inventar un número de versión.
+        match ejecutor::ejecutar_proceso(
+            &trabajo.programa,
+            &["-h".to_string()],
+            Duration::from_secs(5),
+            16 * 1024,
+            &CANCELADO,
+        ) {
+            Ok(_) => None,
+            Err(ErrorLanzamiento::Ausente(detalle)) => {
+                return ResultadoTrabajo {
+                    trabajo,
+                    version: None,
+                    estado: EstadoOperacion::Ausente,
+                    motivo: Some(format!("Herramienta ausente: {detalle}")),
+                    salida: None,
+                };
+            }
+            Err(ErrorLanzamiento::Otro(detalle)) => {
+                return ResultadoTrabajo {
+                    trabajo,
+                    version: None,
+                    estado: EstadoOperacion::Fallida,
+                    motivo: Some(format!("No se pudo iniciar la herramienta: {detalle}")),
+                    salida: None,
+                };
+            }
         }
-        Err(ErrorLanzamiento::Otro(detalle)) => {
-            return ResultadoTrabajo {
-                trabajo,
-                version: None,
-                estado: EstadoOperacion::Fallida,
-                motivo: Some(format!("No se pudo iniciar la herramienta: {detalle}")),
-                salida: None,
-            };
+    } else {
+        match ejecutor::detectar_version(&trabajo.programa, &CANCELADO) {
+            Ok(v) => v,
+            Err(ErrorLanzamiento::Ausente(detalle)) => {
+                return ResultadoTrabajo {
+                    trabajo,
+                    version: None,
+                    estado: EstadoOperacion::Ausente,
+                    motivo: Some(format!("Herramienta ausente: {detalle}")),
+                    salida: None,
+                };
+            }
+            Err(ErrorLanzamiento::Otro(detalle)) => {
+                return ResultadoTrabajo {
+                    trabajo,
+                    version: None,
+                    estado: EstadoOperacion::Fallida,
+                    motivo: Some(format!("No se pudo iniciar la herramienta: {detalle}")),
+                    salida: None,
+                };
+            }
         }
     };
     let minima = trabajo.version_minima.clone();
@@ -1180,7 +1333,10 @@ fn aplicar_resultado_cli(
         max_muestra,
     ) {
         Ok(resumen) => {
-            registro.evidencias.push(resumen.evidencia.clone());
+            let con_observaciones = resumen.observaciones_unicas > 0;
+            if con_observaciones {
+                registro.evidencias.push(resumen.evidencia.clone());
+            }
             fuentes_importadas.push(resumen);
             detalle.estado = Some(EstadoOperacion::Completada);
             detalle.motivo = None;
@@ -1191,7 +1347,7 @@ fn aplicar_resultado_cli(
                 tarea.id,
                 EstadoTarea::Completada,
                 Some(detalle),
-                Some(id_evidencia),
+                con_observaciones.then_some(id_evidencia),
             )
         }
         Err(error) => {

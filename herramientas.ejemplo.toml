@@ -2,7 +2,7 @@
 # Copia este archivo como `herramientas.toml` en el directorio actual o en el
 # directorio de configuración del usuario (en Windows: %APPDATA%\pentsts\herramientas.toml).
 # Cada herramienta usa programa y argumentos separados (sin shell).
-# Marcadores disponibles: {url}, {host}, {puerto}, {dominio}, {salida}, {recursos}.
+# Marcadores disponibles: {url}, {url_fuzz}, {host}, {puerto}, {dominio}, {salida}, {recursos}.
 
 [ajustes]
 # Operaciones simultáneas (1..=4). Se recomienda 1 para reducir carga y ruido.
@@ -16,10 +16,10 @@ habilitada = true
 [herramientas."whois-rdap"]
 habilitada = true
 
-[herramientas."whatweb"]
+[herramientas."webanalyze"]
 habilitada = true
-ruta = "whatweb"
-argumentos = ["--log-json=-", "--no-errors", "{url}"]
+ruta = "webanalyze"
+argumentos = ["-host", "{url}", "-output", "json", "-silent", "-crawl", "0", "-apps", "{recursos}/technologies.json"]
 timeout_segundos = 120
 limite_salida_bytes = 1048576
 
@@ -30,13 +30,6 @@ argumentos = ["-d", "{host}", "-silent"]
 timeout_segundos = 120
 limite_salida_bytes = 1048576
 
-[herramientas."amass"]
-habilitada = true
-ruta = "amass"
-argumentos = ["enum", "-passive", "-d", "{host}"]
-timeout_segundos = 120
-limite_salida_bytes = 1048576
-
 [herramientas."httpx"]
 habilitada = true
 ruta = "httpx"
@@ -44,10 +37,10 @@ argumentos = ["-u", "{url}", "-json", "-silent", "-no-color"]
 timeout_segundos = 120
 limite_salida_bytes = 1048576
 
-[herramientas."nmap"]
+[herramientas."naabu"]
 habilitada = true
-ruta = "nmap"
-argumentos = ["-Pn", "-oG", "-", "{host}"]
+ruta = "naabu"
+argumentos = ["-host", "{host}", "-json", "-silent", "-no-color", "-duc", "-scan-type", "c", "-top-ports", "100", "-rate", "50", "-c", "5"]
 timeout_segundos = 120
 limite_salida_bytes = 1048576
 
@@ -87,18 +80,18 @@ timeout_segundos = 300
 limite_salida_bytes = 1048576
 
 [herramientas."ffuf"]
-habilitada = false
+habilitada = true
 ruta = "ffuf"
-# Usa la lista incluida en el paquete o ajusta la ruta antes de habilitar ffuf.
-argumentos = ["-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-of", "json", "-o", "{salida}", "-s"]
+# Usa la lista incluida en el paquete o ajusta la ruta si lo necesitas.
+argumentos = ["-u", "{url_fuzz}", "-w", "{recursos}/wordlists/common.txt", "-of", "json", "-o", "{salida}", "-s", "-t", "2", "-rate", "20", "-timeout", "5", "-fc", "404", "-ac"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
 
 [herramientas."gobuster"]
-habilitada = false
+habilitada = true
 ruta = "gobuster"
-# Usa la lista incluida en el paquete o ajusta la ruta antes de habilitar gobuster.
-argumentos = ["dir", "-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-q", "-o", "{salida}"]
+# Usa la lista incluida en el paquete o ajusta la ruta si lo necesitas.
+argumentos = ["dir", "-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-q", "-o", "{salida}", "--no-error", "-t", "5"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
 
@@ -128,11 +121,11 @@ timeout_segundos = 300
 limite_salida_bytes = 1048576
 
 [herramientas."cvss"]
-habilitada = false
+habilitada = true
 # vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 
 # Capacidades manuales (sin CLI/API automatizable en esta integración):
-# - wappalyzer: sin CLI oficial gratuita; usa WhatWeb por CLI o importa JSON con --manifest.
+# - wappalyzer: sin CLI oficial gratuita; usa webanalyze por CLI o importa JSON con --manifest.
 # - burp-community: Burp Suite Community carece de CLI/API de escaneo; intervención manual.
 # - burp-repeater: Repeater es interactivo; intervención manual.
 # Destinos de exportación (no son comprobaciones):

@@ -2,7 +2,7 @@
 
 `pentsts` es una CLI en Rust para revisar la seguridad de una URL dentro de un **alcance autorizado**. En su flujo principal, `pentsts run` planifica las comprobaciones, ejecuta las herramientas externas configuradas, captura y guarda sus salidas, las convierte en evidencias, las analiza y genera un informe completo o parcial. También conserva la importación de informes locales mediante `pentsts run --manifest`.
 
-Las herramientas externas se ejecutan con **programa y argumentos separados (sin shell)**, con timeout, límite de salida, cancelación y terminación del árbol de procesos. Las herramientas ausentes, manuales, incompatibles con exclusiones o deshabilitadas quedan reflejadas en la cobertura y en las limitaciones.
+Las herramientas externas se ejecutan con **programa y argumentos separados (sin shell)**, con timeout, límite de salida, cancelación y terminación del árbol de procesos. Las herramientas ausentes, manuales, incompatibles con exclusiones o deshabilitadas quedan reflejadas en la sección de cobertura del informe.
 
 ## Instalación
 
@@ -10,8 +10,8 @@ Las herramientas externas se ejecutan con **programa y argumentos separados (sin
 
 No necesitas instalar Rust ni compiladores. Las releases publicadas por el workflow incluyen en el `.zip`/`.tar.xz` de cada plataforma la carpeta `herramientas/` con versiones fijas y verificadas por SHA256 de:
 
-- `httpx` 1.13.1, `nuclei` 3.11.1, `katana` 1.9.0, `subfinder` 2.17.0, `ffuf` 2.3.0 y `gobuster` 3.8.2.
-- Plantillas básicas de Nuclei (`recursos/nuclei-templates`) y una lista de palabras común para `ffuf`/`gobuster`.
+- `httpx` 1.13.1, `nuclei` 3.11.1, `katana` 1.9.0, `subfinder` 2.17.0, `ffuf` 2.3.0, `gobuster` 3.8.2, `webanalyze` 0.4.6 y `naabu` 2.8.0.
+- Plantillas curadas de Nuclei (`recursos/nuclei-templates`, 48 plantillas oficiales de exposición/misconfiguración/tecnologías más 3 propias), el catálogo `technologies.json` de webanalyze y una lista de palabras común para `ffuf`/`gobuster`.
 - `pentsts` detecta automáticamente `herramientas/bin` junto al ejecutable (o en el directorio padre) y no requiere editar rutas. También puedes forzar la ubicación con la variable de entorno `PENTSTS_HERRAMIENTAS`.
 
 Instalación en Windows x64 (PowerShell 5.1 o posterior), descarga el paquete completo, verifica SHA256, instala `pentsts.exe` + `herramientas/` en `%LOCALAPPDATA%\pentsts\app` y añade el directorio al `PATH` del usuario:
@@ -63,13 +63,10 @@ El binario de `pentsts` no necesita Rust en tiempo de ejecución. Las herramient
 | Componente | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | `pentsts` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` |
-| `httpx`, `nuclei`, `katana`, `subfinder`, `ffuf`, `gobuster` | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) |
-| `nmap` | Instalador oficial de Nmap (externo opcional) | Paquete `nmap` (externo opcional) | `brew install nmap` (externo opcional) |
-| `amass` | Binario de OWASP Amass o Go (externo opcional) | Paquete/binario Amass | `brew install amass` |
-| `whatweb` | Ruby + `whatweb` disponible en `PATH` (externo opcional) | Paquete `whatweb` | `gem install whatweb` |
+| `httpx`, `nuclei`, `katana`, `subfinder`, `ffuf`, `gobuster`, `webanalyze`, `naabu` | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) |
+| `ffuf`, `gobuster` | Incluidos y habilitados por defecto con límites conservadores | Incluidos y habilitados por defecto | Incluidos y habilitados por defecto |
 | `testssl.sh` | Entorno bash/openssl (Git Bash, WSL o MSYS2) | `testssl.sh` con `bash` y `openssl` | `testssl.sh` con `bash` y `openssl` |
 | `nikto` | Perl + `nikto` en `PATH` (externo opcional) | Paquete `nikto` | `brew install nikto` |
-| `ffuf`, `gobuster` | Incluidos; deshabilitados por defecto hasta que quieras usarlos | Incluidos; deshabilitados por defecto | Incluidos; deshabilitados por defecto |
 | `zap-pasivo`, `zap-activo` | ZAP instalado y wrapper configurable con Python/Java | ZAP + wrapper configurable | ZAP + wrapper configurable |
 | `sqlmap` | Python + SQLMap en `PATH` | Paquete/binario SQLMap | `brew install sqlmap` |
 | `metasploit` | No disponible de forma nativa; usar WSL/contenedor | Paquete Metasploit Framework | Paquete/instalador oficial |
@@ -85,7 +82,7 @@ pentsts config target http://127.0.0.1:3000
 pentsts run
 ~~~
 
-Si instalaste el paquete completo no necesitas copiar `herramientas.ejemplo.toml`: los valores predeterminados detectan automáticamente las herramientas incluidas (`httpx`, `nuclei` con sus plantillas, `katana`, `subfinder` y, si las habilitas, `ffuf`/`gobuster` con la lista común). Copia `herramientas.ejemplo.toml` como `herramientas.toml` solo si quieres personalizar rutas, argumentos, timeouts o activar herramientas adicionales del sistema.
+Si instalaste el paquete completo no necesitas copiar `herramientas.ejemplo.toml`: los valores predeterminados detectan automáticamente las herramientas incluidas (`httpx`, `nuclei` con sus plantillas curadas, `katana`, `subfinder`, `webanalyze`, `naabu`, `ffuf` y `gobuster` con la lista común). Copia `herramientas.ejemplo.toml` como `herramientas.toml` solo si quieres personalizar rutas, argumentos, timeouts o activar herramientas adicionales del sistema.
 
 `pentsts run` sin `--manifest`:
 
@@ -160,8 +157,8 @@ vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 | --- | --- |
 | `habilitada` | Activa o desactiva la operación. Si se omite, CLI/API/interno quedan activos y manual/exportación no. |
 | `ruta` | Programa o ruta del ejecutable; si se omite se usa la clave de la herramienta. |
-| `argumentos` | Lista de argumentos separados. Si se omite se usan los predeterminados del catálogo. Se sustituyen `{url}`, `{host}`, `{puerto}`, `{dominio}`, `{salida}` y `{recursos}` (carpeta `herramientas/` empaquetada) sin pasar por un shell. |
-| `timeout_segundos` | Tiempo máximo de la operación (por defecto 60). Al vencer se termina el árbol de procesos. |
+| `argumentos` | Lista de argumentos separados. Si se omite se usan los predeterminados del catálogo. Se sustituyen `{url}`, `{url_fuzz}` (URL base con `/FUZZ`), `{host}`, `{puerto}`, `{dominio}`, `{salida}` y `{recursos}` (carpeta `herramientas/` empaquetada) sin pasar por un shell. |
+| `timeout_segundos` | Tiempo máximo de la operación (por defecto 60; 120 para subfinder/naabu y 300 para nuclei/ffuf/gobuster). Al vencer se termina el árbol de procesos. |
 | `limite_salida_bytes` | Máximo guardado de stdout/stderr (por defecto 1048576); el resto se drena para evitar bloqueos y se marca salida truncada. |
 | `version_minima` | Versión mínima esperada; se verifica con `--version` y, si no se puede comprobar o es menor, la operación se omite como incompatible. |
 | `endpoints_autorizados` | Solo para SQLMap: endpoints parametrizados explícitamente autorizados. |
@@ -175,21 +172,20 @@ Los argumentos guardados en la ejecución se redactan (contraseñas, tokens, cla
 | Clave | Capacidad | Integración y operación permitida |
 | --- | --- | --- |
 | `http-head` | Interno | Comprobación HEAD sin seguir redirecciones; registra estado HTTP, HSTS y redirecciones no seguidas (valida si el destino está en alcance). |
-| `whois-rdap` | API | Consulta RDAP por HTTPS a `rdap.org` para el dominio objetivo; no aplica a IP. |
-| `wappalyzer` | Manual | Wappalyzer no tiene CLI/API oficial gratuita en esta integración. Componente compatible: WhatWeb por CLI o importar un JSON de Wappalyzer con `--manifest`. |
-| `whatweb` | CLI | WhatWeb con salida JSON (`--log-json=-`). |
+| `whois-rdap` | API | Consulta RDAP por HTTPS usando el bootstrap de IANA para el TLD, con User-Agent y búsqueda del dominio registrado (por ejemplo `web.app` para un subdominio de Firebase); no aplica a IP. |
+| `wappalyzer` | Manual | Wappalyzer no tiene CLI/API oficial gratuita en esta integración. Componente compatible: webanalyze por CLI o importar un JSON de Wappalyzer con `--manifest`. |
+| `webanalyze` | CLI | Webanalyze 0.4.6 (tecnologías compatibles con Wappalyzer) con salida JSON y el catálogo `technologies.json` empaquetado. |
 | `subfinder` | CLI | Enumeración pasiva de subdominios por dominio. |
-| `amass` | CLI | Amass en modo pasivo por dominio. |
 | `httpx` | CLI | httpx de ProjectDiscovery con salida JSONL. |
-| `nmap` | CLI | Nmap sobre el host con salida greppable `.gnmap`. |
+| `naabu` | CLI | Naabu 2.8.0 sobre el host con escaneo TCP connect (sin privilegios ni Npcap), top 100 puertos, salida JSONL. |
 | `testssl.sh` | CLI | testssl.sh sobre la URL/servicio TLS; salida estructurada o textual. |
 | `katana` | CLI | Descubrimiento de rutas; se omite si el alcance tiene exclusiones. |
 | `burp-community` | Manual | Burp Suite Community no ofrece CLI/API de escaneo automatizado; requiere intervención manual en la interfaz. |
 | `zap-pasivo` | CLI | Wrapper configurable (por ejemplo `zap-baseline.py`) que genere JSON de ZAP; se omite con exclusiones. |
 | `nikto` | CLI | Nikto con salida JSON/archivo o texto; se omite con exclusiones. |
-| `nuclei` | CLI | Nuclei con salida JSONL; se omite con exclusiones. |
-| `ffuf` | CLI | ffuf con lista de palabras configurada; se omite con exclusiones. |
-| `gobuster` | CLI | Gobuster en modo directorios con lista configurada; se omite con exclusiones. |
+| `nuclei` | CLI | Nuclei con plantillas curadas de exposición/misconfiguración/tecnologías y salida JSONL; se omite con exclusiones. |
+| `ffuf` | CLI | ffuf con la lista común incluida y límites conservadores (`-t 2 -rate 20 -timeout 5 -fc 404`); se omite con exclusiones. |
+| `gobuster` | CLI | Gobuster en modo directorios con la lista común incluida y 5 hilos; se omite con exclusiones. |
 | `zap-activo` | CLI | Wrapper activo configurable que genere JSON de ZAP; se omite con exclusiones. |
 | `burp-repeater` | Manual | Burp Repeater es interactivo; requiere intervención manual. |
 | `sqlmap` | CLI | Solo detección sobre endpoints parametrizados declarados en `endpoints_autorizados`. Usa argumentos fijos del código (`--batch --smart --level=1 --risk=1 --technique=B`) y rechaza opciones de explotación/extracción. |
@@ -202,12 +198,12 @@ La distinción CLI/API/manual/exportación se conserva en el plan y en el inform
 
 ### Parsers
 
-Se reutilizan los parsers existentes para `whois-rdap`, `wappalyzer`, `whatweb`, `subfinder`/`amass`, `httpx`, `nmap`, `katana`, `nuclei`, `ffuf`, `zap-pasivo`/`zap-activo` y el JSON de revisión manual (`testssl.sh`, `nikto`, `gobuster`, `burp-*`, `sqlmap`, `metasploit`, `cvss`). Para salidas CLI cuyo formato estructurado no se reconoce se genera un resumen textual de las líneas informadas por la herramienta; los hallazgos de escáneres quedan como hipótesis sujetas a validación.
+Se reutilizan los parsers existentes para `whois-rdap`, `wappalyzer`, `webanalyze`, `subfinder`, `httpx`, `naabu`, `katana`, `nuclei`, `ffuf`, `gobuster`, `zap-pasivo`/`zap-activo` y el JSON de revisión manual (`testssl.sh`, `nikto`, `burp-*`, `sqlmap`, `metasploit`, `cvss`). Para salidas CLI cuyo formato estructurado no se reconoce se genera un resumen textual de las líneas informadas por la herramienta; los hallazgos de escáneres quedan como hipótesis sujetas a validación. Una herramienta que termina sin observaciones se reporta como “ejecutada sin hallazgos”, no como fallo.
 
 ## Alcance, exclusiones y seguridad
 
 - El objetivo, dominios, rutas y exclusiones se validan en la planificación y **antes de cada operación**.
-- Las redirecciones del HEAD interno no se siguen; si el destino queda fuera del alcance se registra como limitación. Las herramientas externas que no ofrecen controles suficientes para respetar exclusiones (katana, ZAP, Nikto, Nuclei, ffuf, Gobuster) se **omiten** cuando el alcance tiene exclusiones.
+- Las redirecciones del HEAD interno no se siguen; si el destino queda fuera del alcance se registra como limitación. Las herramientas externas que no ofrecen controles suficientes para respetar exclusiones (katana, ZAP, Nikto, Nuclei, ffuf, Gobuster) se **omiten** cuando el alcance tiene exclusiones. `naabu` y `webanalyze` sí validan el alcance antes de ejecutarse.
 - Los activos descubiertos por las herramientas se registran en la sección `activos_descubiertos` (inventario) y no se mezclan con las limitaciones. No se programan comprobaciones automáticas adicionales sobre ellos; si están fuera de alcance se indica expresamente.
 - Los procesos se ejecutan con `programa` y lista de argumentos separados, sin shell. Se controlan stdout y stderr simultáneamente con lectores que drenan más allá del límite guardado para evitar bloqueos.
 - Al vencer el timeout o al recibir Ctrl+C se termina el árbol de procesos (`taskkill /T /F` en Windows; grupo de procesos en Unix) y se registra el estado correspondiente.

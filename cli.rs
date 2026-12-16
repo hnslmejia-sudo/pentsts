@@ -160,13 +160,7 @@ fn despachar(
                     Some(ConfigHerramientas::cargar(ruta)?)
                 } else {
                     let directorio = ruta_config.parent();
-                    let (config_tools, origen) = ConfigHerramientas::descubrir(directorio)?;
-                    match origen {
-                        Some(ruta) => eprintln!("Herramientas cargadas desde {}.", ruta.display()),
-                        None => eprintln!(
-                            "No se encontró herramientas.toml; se usan los valores predeterminados del catálogo."
-                        ),
-                    }
+                    let (config_tools, _origen) = ConfigHerramientas::descubrir(directorio)?;
                     Some(config_tools)
                 }
             } else {
@@ -201,14 +195,6 @@ fn revisar(
         let config = herramientas
             .cloned()
             .unwrap_or_else(ConfigHerramientas::por_defecto);
-        let tareas = config
-            .herramientas
-            .len()
-            .max(crate::catalogo::HERRAMIENTAS.len());
-        eprintln!(
-            "Revisión autónoma iniciada para {} ({} operaciones del catálogo).",
-            alcance.objetivo, tareas
-        );
         for desplazamiento in 0..8 {
             let id = id_inicial
                 .checked_add(desplazamiento)

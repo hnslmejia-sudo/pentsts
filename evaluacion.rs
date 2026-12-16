@@ -184,19 +184,6 @@ pub fn generar_informe(
                     completadas += 1;
                 }
             }
-            EstadoTarea::Fallida { motivo } if automatica => {
-                let herramienta = tarea
-                    .importacion
-                    .as_ref()
-                    .map(|i| i.herramienta.as_str())
-                    .unwrap_or("tarea");
-                limitaciones.push(format!(
-                    "{} ({}): {}",
-                    tarea.id,
-                    herramienta,
-                    motivo.trim_end_matches('.')
-                ));
-            }
             _ => {}
         }
         resultados.push(resultado);

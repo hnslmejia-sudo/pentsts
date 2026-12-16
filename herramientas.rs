@@ -11,13 +11,14 @@ use url::Url;
 pub enum Formato {
     WhoisRdap,
     Wappalyzer,
-    WhatwebJson,
+    WebanalyzeJson,
     DominiosPorLinea,
     Httpx,
-    Nmap,
+    Naabu,
     Katana,
     Nuclei,
     FfufJson,
+    Gobuster,
     ZapJson,
     RevisionJson,
     EntregaDeInforme,
@@ -28,11 +29,10 @@ pub const CATALOGO: &[(&str, Formato)] = &[
     ("http-head", Formato::RevisionJson),
     ("whois-rdap", Formato::WhoisRdap),
     ("wappalyzer", Formato::Wappalyzer),
-    ("whatweb", Formato::WhatwebJson),
+    ("webanalyze", Formato::WebanalyzeJson),
     ("subfinder", Formato::DominiosPorLinea),
-    ("amass", Formato::DominiosPorLinea),
     ("httpx", Formato::Httpx),
-    ("nmap", Formato::Nmap),
+    ("naabu", Formato::Naabu),
     ("testssl.sh", Formato::RevisionJson),
     ("katana", Formato::Katana),
     ("burp-community", Formato::RevisionJson),
@@ -40,7 +40,7 @@ pub const CATALOGO: &[(&str, Formato)] = &[
     ("nikto", Formato::RevisionJson),
     ("nuclei", Formato::Nuclei),
     ("ffuf", Formato::FfufJson),
-    ("gobuster", Formato::RevisionJson),
+    ("gobuster", Formato::Gobuster),
     ("zap-activo", Formato::ZapJson),
     ("burp-repeater", Formato::RevisionJson),
     ("sqlmap", Formato::RevisionJson),
@@ -124,7 +124,7 @@ pub fn importar_con_fallback<R: Read>(
     if contenido.is_empty() {
         return Err(invalido("Archivo vacío"));
     }
-    let descubiertos = extraer_descubiertos(formato, contenido);
+    let descubiertos = extraer_descubiertos(formato, contenido, activo);
     let observaciones = match leer_observaciones(formato, contenido, activo, fuente.herramienta) {
         Ok(valor) => valor,
         Err(error) if permitir_fallback => observaciones_texto_libre(contenido, &error),
@@ -192,7 +192,7 @@ fn observaciones_texto_libre(contenido: &str, error: &io::Error) -> BTreeSet<Str
     salida
 }
 
-fn extraer_descubiertos(formato: Formato, contenido: &str) -> Vec<String> {
+fn extraer_descubiertos(formato: Formato, contenido: &str, activo: &str) -> Vec<String> {
     let mut salida = Vec::new();
     let mut agregar = |valor: &str| {
         let valor = valor.trim();
@@ -255,23 +255,43 @@ fn extraer_descubiertos(formato: Formato, contenido: &str) -> Vec<String> {
                 }
             }
         }
+        Formato::WebanalyzeJson => {
+            for linea in contenido.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(linea) {
+                    if let Some(host) = v.get("hostname").and_then(|h| h.as_str()) {
+                        if host.starts_with("http://") || host.starts_with("https://") {
+                            agregar(host);
+                        }
+                    }
+                }
+            }
+        }
+        Formato::Gobuster => {
+            let base = Url::parse(activo)
+                .ok()
+                .map(|u| u.origin().ascii_serialization())
+                .unwrap_or_default();
+            for linea in contenido.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let Some((ruta, _)) = linea.split_once("(Status: ") else {
+                    continue;
+                };
+                let ruta = ruta.trim();
+                if ruta.is_empty() {
+                    continue;
+                }
+                if base.is_empty() {
+                    agregar(ruta);
+                } else {
+                    agregar(&format!("{base}/{}", ruta.trim_start_matches('/')));
+                }
+            }
+        }
         Formato::ZapJson => {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(contenido) {
                 if let Some(sitios) = v.get("site").and_then(|s| s.as_array()) {
                     for s in sitios {
                         if let Some(nombre) = s.get("@name").and_then(|n| n.as_str()) {
                             agregar(nombre);
-                        }
-                    }
-                }
-            }
-        }
-        Formato::WhatwebJson => {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(contenido) {
-                if let Some(objetos) = v.as_array() {
-                    for o in objetos {
-                        if let Some(target) = o.get("target").and_then(|t| t.as_str()) {
-                            agregar(target);
                         }
                     }
                 }
@@ -314,16 +334,43 @@ struct ServicioHttp {
 }
 
 #[derive(Deserialize)]
+struct HostWebanalyze {
+    hostname: String,
+    #[serde(default)]
+    matches: Vec<CoincidenciaWebanalyze>,
+}
+
+#[derive(Deserialize)]
+struct CoincidenciaWebanalyze {
+    app_name: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RegistroNaabu {
+    #[serde(default)]
+    ip: Option<String>,
+    port: u16,
+    #[serde(default)]
+    protocol: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct CoincidenciaNuclei {
     #[serde(rename = "template-id")]
     plantilla: String,
     #[serde(rename = "matched-at")]
     activo: String,
+    #[serde(rename = "matcher-name", default)]
+    matcher: Option<String>,
     info: InfoPlantilla,
 }
 
 #[derive(Deserialize)]
 struct InfoPlantilla {
+    #[serde(default)]
+    name: Option<String>,
     severity: String,
 }
 
@@ -452,40 +499,10 @@ fn leer_whois(contenido: &str, activo: &str) -> io::Result<BTreeSet<String>> {
     Ok(salida)
 }
 
-fn leer_nmap_gnmap(contenido: &str, activo: &str) -> io::Result<BTreeSet<String>> {
-    if !contenido
-        .lines()
-        .any(|linea| linea.starts_with("# Nmap done"))
-    {
-        return Err(invalido("Se esperaba un archivo .gnmap con cierre de Nmap"));
-    }
-    let mut salida = BTreeSet::new();
-    for linea in contenido
-        .lines()
-        .filter_map(|linea| linea.strip_prefix("Host: "))
-    {
-        let mut columnas = linea.split('\t');
-        let ip = columnas
-            .next()
-            .and_then(|host| host.split_whitespace().next());
-        if ip != Some(activo) {
-            continue;
-        }
-        for columna in columnas {
-            if let Some(estado) = columna.strip_prefix("Status: ") {
-                if matches!(estado, "Up" | "Down") {
-                    salida.insert(format!("Estado del host declarado por Nmap: {estado}"));
-                }
-            } else if let Some(puertos) = columna.strip_prefix("Ports: ") {
-                let abiertos = puertos
-                    .split(',')
-                    .filter(|puerto| puerto.trim().split('/').nth(1) == Some("open"))
-                    .count();
-                salida.insert(format!("Puertos abiertos registrados por Nmap: {abiertos}"));
-            }
-        }
-    }
-    Ok(salida)
+fn es_subdominio_de(dominio: &str, base: &str) -> bool {
+    let dominio = dominio.trim_end_matches('.').to_ascii_lowercase();
+    let base = base.trim_end_matches('.').to_ascii_lowercase();
+    dominio == base || dominio.ends_with(&format!(".{base}"))
 }
 
 fn leer_observaciones(
@@ -502,7 +519,7 @@ fn leer_observaciones(
             if !es_dominio(&dominio.dominio) {
                 return Err(invalido("Nombre de dominio RDAP inválido"));
             }
-            if mismo_dominio(&dominio.dominio, activo) {
+            if es_subdominio_de(activo, &dominio.dominio) {
                 salida.insert(format!("Dominio registrado: {}", dominio.dominio));
                 salida.extend(
                     dominio
@@ -572,23 +589,98 @@ fn leer_observaciones(
                 }
             }
         }
-        Formato::WhatwebJson => {
-            let valor: serde_json::Value = json(contenido)?;
-            let objetos = valor
-                .as_array()
-                .ok_or_else(|| invalido("WhatWeb requiere un arreglo JSON"))?;
-            for objeto in objetos {
-                let target = objeto.get("target").and_then(|t| t.as_str()).unwrap_or("");
-                if target == activo || pertenece_al_activo(target, activo) {
-                    if let Some(plugins) = objeto.get("plugins").and_then(|p| p.as_object()) {
-                        for nombre in plugins.keys() {
-                            salida.insert(format!("Tecnología detectada por WhatWeb: {nombre}"));
-                        }
+        Formato::WebanalyzeJson => {
+            let mut lineas: Vec<&str> = contenido
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let objetos: Vec<HostWebanalyze> = if contenido.trim_start().starts_with('[') {
+                json(contenido)?
+            } else {
+                lineas.retain(|l| l.starts_with('{'));
+                let mut hosts = Vec::new();
+                for linea in lineas {
+                    hosts.push(json(linea)?);
+                }
+                hosts
+            };
+            for host in objetos {
+                if host.hostname == activo || pertenece_al_activo(&host.hostname, activo) {
+                    for coincidencia in host.matches {
+                        let version = coincidencia
+                            .version
+                            .map(|v| format!(" {v}"))
+                            .unwrap_or_default();
+                        salida.insert(format!(
+                            "Tecnología detectada por Webanalyze: {}{version}",
+                            coincidencia.app_name
+                        ));
                     }
                 }
             }
         }
-        Formato::Nmap if !contenido.starts_with('{') => return leer_nmap_gnmap(contenido, activo),
+        Formato::Naabu => {
+            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
+                if linea.is_empty() {
+                    continue;
+                }
+                let registro: RegistroNaabu = json(linea)
+                    .map_err(|e| invalido(format!("Naabu, línea {}: {e}", numero + 1)))?;
+                let protocolo = registro.protocol.as_deref().unwrap_or("tcp");
+                let ubicacion = registro
+                    .ip
+                    .as_deref()
+                    .filter(|ip| !ip.is_empty())
+                    .map(|ip| format!(" en {ip}"))
+                    .unwrap_or_default();
+                salida.insert(format!(
+                    "Puerto abierto registrado por Naabu: {}/{protocolo}{ubicacion}",
+                    registro.port
+                ));
+            }
+        }
+        Formato::Gobuster => {
+            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
+                if linea.is_empty() {
+                    continue;
+                }
+                let Some((ruta, resto)) = linea.split_once("(Status: ") else {
+                    return Err(invalido(format!(
+                        "Gobuster, línea {}: formato no reconocido",
+                        numero + 1
+                    )));
+                };
+                let ruta = ruta.trim();
+                let Some((estado, resto)) = resto.split_once(')') else {
+                    return Err(invalido(format!(
+                        "Gobuster, línea {}: estado HTTP incompleto",
+                        numero + 1
+                    )));
+                };
+                if ruta.is_empty() || estado.parse::<u16>().is_err() {
+                    return Err(invalido(format!(
+                        "Gobuster, línea {}: ruta o estado inválido",
+                        numero + 1
+                    )));
+                }
+                let tamano = resto
+                    .trim()
+                    .strip_prefix("[Size: ")
+                    .and_then(|s| s.split(']').next())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let sufijo = if tamano.is_empty() {
+                    String::new()
+                } else {
+                    format!(", tamaño {tamano}")
+                };
+                salida.insert(format!(
+                    "Ruta descubierta por Gobuster: /{} (HTTP {estado}{sufijo})",
+                    ruta.trim_start_matches('/')
+                ));
+            }
+        }
         Formato::Katana if !contenido.starts_with('{') => {
             let mut rutas = BTreeSet::new();
             for linea in contenido
@@ -640,7 +732,9 @@ fn leer_observaciones(
                         Some(CoincidenciaNuclei {
                             plantilla: plantilla.to_owned(),
                             activo: url.to_owned(),
+                            matcher: None,
                             info: InfoPlantilla {
+                                name: None,
                                 severity: severity.to_owned(),
                             },
                         })
@@ -649,8 +743,23 @@ fn leer_observaciones(
                 }
                 .map_err(|e| invalido(format!("Nuclei, línea {}: {e}", numero + 1)))?;
                 if pertenece_al_activo(&resultado.activo, activo) {
+                    let nombre = resultado
+                        .info
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(|n| format!(" — {n}"))
+                        .unwrap_or_default();
+                    let detalle = resultado
+                        .matcher
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .map(|m| format!(" [{m}]"))
+                        .unwrap_or_default();
                     salida.insert(format!(
-                        "Plantilla {} (severidad declarada: {})",
+                        "Plantilla {}{nombre}{detalle} (severidad declarada: {})",
                         resultado.plantilla, resultado.info.severity
                     ));
                 }
@@ -660,13 +769,13 @@ fn leer_observaciones(
             for resultado in json::<InformeFfuf>(contenido)?.results {
                 if pertenece_al_activo(&resultado.url, activo) {
                     salida.insert(format!(
-                        "Estado HTTP: {}, longitud: {}",
-                        resultado.status, resultado.length
+                        "Ruta descubierta por ffuf: {} (HTTP {}, longitud {})",
+                        resultado.url, resultado.status, resultado.length
                     ));
                 }
             }
         }
-        Formato::Nmap | Formato::Katana | Formato::RevisionJson => {
+        Formato::Katana | Formato::RevisionJson => {
             let revision: Revision = json(contenido)?;
             if revision.herramienta != herramienta {
                 return Err(invalido(
@@ -796,7 +905,7 @@ mod pruebas {
     }
 
     #[test]
-    fn fixtures_httpx_nuclei_whatweb_zap_nmap() {
+    fn fixtures_httpx_nuclei_zap_y_nuevas_herramientas() {
         let activo = "http://127.0.0.1:3000/inicio";
         let httpx = importar_fixture("httpx", activo, include_bytes!("fixtures/httpx.jsonl"));
         assert!(httpx.evidencia.observacion.contains("Estado HTTP: 200"));
@@ -816,12 +925,36 @@ mod pruebas {
                 .contains("severidad declarada: high")
         );
 
-        let whatweb = importar_fixture("whatweb", activo, include_bytes!("fixtures/whatweb.json"));
+        let webanalyze = importar_fixture(
+            "webanalyze",
+            activo,
+            br#"{"hostname":"http://127.0.0.1:3000/inicio","matches":[{"app_name":"nginx","version":"1.25.0"}]}"#,
+        );
         assert!(
-            whatweb
+            webanalyze
                 .evidencia
                 .observacion
-                .contains("Tecnología detectada por WhatWeb: nginx")
+                .contains("Tecnología detectada por Webanalyze: nginx 1.25.0")
+        );
+
+        let naabu = importar_fixture(
+            "naabu",
+            "127.0.0.1",
+            br#"{"ip":"127.0.0.1","port":8080,"protocol":"tcp"}"#,
+        );
+        assert!(
+            naabu
+                .evidencia
+                .observacion
+                .contains("Puerto abierto registrado por Naabu: 8080/tcp en 127.0.0.1")
+        );
+
+        let gobuster = importar_fixture("gobuster", activo, b"admin (Status: 301) [Size: 0]\n");
+        assert!(
+            gobuster
+                .evidencia
+                .observacion
+                .contains("Ruta descubierta por Gobuster: /admin (HTTP 301")
         );
 
         let zap = importar_fixture(
@@ -833,13 +966,6 @@ mod pruebas {
             zap.evidencia
                 .observacion
                 .contains("X-Content-Type-Options Header Missing")
-        );
-
-        let nmap = importar_fixture("nmap", "127.0.0.1", include_bytes!("fixtures/nmap.gnmap"));
-        assert!(
-            nmap.evidencia
-                .observacion
-                .contains("Puertos abiertos registrados por Nmap: 1")
         );
     }
 }
