@@ -14,7 +14,7 @@ use crate::almacenamiento::{Almacenamiento, ErrorAlmacenamiento};
 use crate::config::{self, ConfigModelo, ErrorConfig};
 use crate::config_herramientas::ConfigHerramientas;
 use crate::dominio::{Alcance, IdEjecucion, Informe};
-use crate::evaluacion::{Atribucion, presentar_informe};
+use crate::evaluacion::{Atribucion, presentar_informe, presentar_informe_markdown};
 use crate::opencode::ClienteOpenCode;
 use crate::orquestador::{
     ErrorOrquestacion, InformeLocal, SolicitudAutonoma, SolicitudRevision, ejecutar_revision,
@@ -174,9 +174,83 @@ fn despachar(
                 &almacenamiento,
                 config.modelo.as_ref(),
             )?;
-            Ok(presentar_informe(&informe))
+            let ruta_informe = guardar_informe_markdown(&informe)?;
+            Ok(format!(
+                "{}\n\nInforme Markdown guardado en: {}",
+                presentar_informe(&informe),
+                ruta_informe.display()
+            ))
         }
     }
+}
+
+fn directorio_descargas() -> Option<PathBuf> {
+    if let Ok(valor) = std::env::var("PENTSTS_DESCARGAS") {
+        let valor = valor.trim();
+        if !valor.is_empty() {
+            return Some(PathBuf::from(valor));
+        }
+    }
+    let user = directories::UserDirs::new()?;
+    if let Some(descargas) = user.download_dir() {
+        return Some(descargas.to_path_buf());
+    }
+    Some(user.home_dir().join("Downloads"))
+}
+
+fn guardar_informe_markdown(informe: &Informe) -> io::Result<PathBuf> {
+    let directorio = directorio_descargas().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "No se pudo determinar la carpeta de Descargas",
+        )
+    })?;
+    guardar_informe_markdown_en(informe, &directorio)
+}
+
+fn guardar_informe_markdown_en(informe: &Informe, directorio: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(directorio)?;
+    let base = nombre_informe_markdown(informe);
+    let tallo = base.trim_end_matches(".md");
+    let mut ruta = directorio.join(&base);
+    let mut sufijo = 2u32;
+    while ruta.exists() {
+        ruta = directorio.join(format!("{tallo}-{sufijo}.md"));
+        sufijo += 1;
+    }
+    fs::write(&ruta, presentar_informe_markdown(informe))?;
+    Ok(ruta)
+}
+
+fn nombre_informe_markdown(informe: &Informe) -> String {
+    let digitos: String = informe.fecha.chars().filter(char::is_ascii_digit).collect();
+    let marca = if digitos.len() >= 14 {
+        format!("{}-{}", &digitos[..8], &digitos[8..14])
+    } else {
+        "sin-fecha".to_owned()
+    };
+    let host = url::Url::parse(&informe.alcance.objetivo)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "objetivo".to_owned());
+    let host_limpio: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(80)
+        .collect();
+    let host_limpio = host_limpio.trim_matches('-');
+    let host_limpio = if host_limpio.is_empty() {
+        "objetivo"
+    } else {
+        host_limpio
+    };
+    format!("pentsts-informe-{marca}-{host_limpio}.md")
 }
 
 fn revisar(
@@ -510,6 +584,65 @@ mod pruebas_revision {
         assert_eq!(
             servidor.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn guarda_informe_markdown_determinista_en_descargas() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (prog, mut args) = script(
+            dir.path(),
+            "httpx.ps1",
+            "param([string]$Url)\nWrite-Output ('{\"url\":\"' + $Url + '\",\"status_code\":200}')\n",
+        );
+        #[cfg(unix)]
+        let (prog, mut args) = script(
+            dir.path(),
+            "httpx.sh",
+            "printf '{\"url\":\"%s\",\"status_code\":200}\\n' \"$1\"\n",
+        );
+        args.push("{url}".into());
+        let mut config = config_solo(Some("httpx"));
+        let httpx = config.herramientas.get_mut("httpx").unwrap();
+        httpx.ruta = Some(prog);
+        httpx.argumentos = Some(args);
+        let almacen = Almacenamiento::en(dir.path().join("ejecuciones"));
+        let mut informe = revisar(
+            None,
+            Some(&config),
+            alcance("http://127.0.0.1:9999/inicio".into()),
+            5,
+            &almacen,
+            None,
+        )
+        .unwrap();
+        informe.resumen_ia = Some("texto que no debe incluirse en el Markdown".into());
+
+        let descargas = dir.path().join("Descargas");
+        let ruta = guardar_informe_markdown_en(&informe, &descargas).unwrap();
+        assert_eq!(ruta.parent(), Some(descargas.as_path()));
+        assert_eq!(ruta.extension().and_then(|e| e.to_str()), Some("md"));
+        let nombre = ruta.file_name().unwrap().to_string_lossy();
+        assert!(nombre.starts_with("pentsts-informe-"));
+        assert!(nombre.ends_with(".md"));
+
+        let contenido = fs::read_to_string(&ruta).unwrap();
+        assert!(contenido.starts_with("# Informe de pentsts"));
+        assert!(contenido.contains("## Cobertura"));
+        assert!(contenido.contains("## Hallazgos"));
+        assert!(contenido.contains("Estado HTTP: 200"));
+        assert!(!contenido.contains("texto que no debe incluirse"));
+        assert!(!contenido.contains("OpenCode"));
+
+        let segunda = guardar_informe_markdown_en(&informe, &descargas).unwrap();
+        assert_ne!(ruta, segunda);
+        assert!(
+            segunda
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-2.md")
         );
     }
 

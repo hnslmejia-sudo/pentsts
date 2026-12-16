@@ -644,6 +644,295 @@ pub fn presentar_informe(informe: &Informe) -> String {
     lineas.join("\n")
 }
 
+/// Representación en Markdown determinista del informe, pensada para guardarse
+/// en disco. No incluye el resumen ni el consumo de OpenCode.
+pub fn presentar_informe_markdown(informe: &Informe) -> String {
+    let estado = informe.parcial.as_ref().map_or_else(
+        || "completo".to_owned(),
+        |motivo| format!("parcial. {}", linea(motivo)),
+    );
+    let mut md = vec![
+        "# Informe de pentsts".into(),
+        String::new(),
+        format!("- **Ejecución:** `{}`", informe.id_ejecucion),
+        format!("- **Fecha:** {}", linea(&informe.fecha)),
+        format!("- **Objetivo:** {}", linea(&informe.alcance.objetivo)),
+        format!("- **Estado:** {estado}"),
+        String::new(),
+        "## Alcance autorizado".into(),
+        String::new(),
+        format!(
+            "- **Dominios autorizados:** {}",
+            linea(&informe.alcance.dominios.join(", "))
+        ),
+        format!(
+            "- **Rutas autorizadas:** {}",
+            linea(&informe.alcance.rutas.join(", "))
+        ),
+        format!(
+            "- **Exclusiones:** {}",
+            if informe.alcance.exclusiones.is_empty() {
+                "ninguna".to_owned()
+            } else {
+                linea(&informe.alcance.exclusiones.join(", "))
+            }
+        ),
+        String::new(),
+        "## Alcance real".into(),
+        String::new(),
+        linea(&informe.alcance_real),
+        String::new(),
+        "## Cobertura".into(),
+    ];
+
+    let mut con_resultados = Vec::new();
+    let mut sin_hallazgos = Vec::new();
+    let mut fallidas = Vec::new();
+    let mut ausentes = Vec::new();
+    let mut deshabilitadas = Vec::new();
+    let mut omitidas_otras = Vec::new();
+    let mut manuales = Vec::new();
+    let mut exportacion = Vec::new();
+    let mut pendientes = Vec::new();
+    let mut agentes_total = 0usize;
+    let mut agentes_completadas = 0usize;
+    let mut agentes_fallidas = Vec::new();
+
+    for resultado in &informe.resultados {
+        if !es_comprobacion(resultado) {
+            agentes_total += 1;
+            if resultado.estado == EstadoTarea::Completada {
+                agentes_completadas += 1;
+            } else if let EstadoTarea::Fallida { motivo } = &resultado.estado {
+                agentes_fallidas.push(format!(
+                    "- {}: fallida — {}",
+                    resultado.tarea,
+                    motivo_limpio(motivo)
+                ));
+            }
+            continue;
+        }
+        let op = resultado.operacion.as_ref();
+        let herramienta = op
+            .map(|o| o.herramienta.clone())
+            .unwrap_or_else(|| resultado.tarea.to_string());
+        let version = op
+            .and_then(|o| o.version.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                let corta: String = v.chars().take(70).collect();
+                format!(" · versión {corta}")
+            })
+            .unwrap_or_default();
+        let duracion = op
+            .map(|o| duracion_texto(o.duracion_ms))
+            .unwrap_or_default();
+        let sufijo = if duracion.is_empty() {
+            format!("{version}")
+        } else {
+            format!("{version} · {duracion}")
+        };
+        match &resultado.estado {
+            EstadoTarea::Completada if !resultado.evidencias.is_empty() => {
+                con_resultados.push(format!(
+                    "- {herramienta}: ejecutada con resultados{sufijo} · evidencia: {}",
+                    referencias(&resultado.evidencias)
+                ));
+            }
+            EstadoTarea::Completada => {
+                sin_hallazgos.push(format!("- {herramienta}: ejecutada sin hallazgos{sufijo}"));
+            }
+            EstadoTarea::Fallida { motivo } => {
+                fallidas.push(format!(
+                    "- {herramienta}: FALLIDA — {}{sufijo}",
+                    motivo_limpio(motivo)
+                ));
+            }
+            EstadoTarea::Omitida { motivo } => {
+                let razon = op
+                    .and_then(|o| o.motivo.clone())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| motivo.clone());
+                let estado_op = op.and_then(|o| o.estado);
+                if resultado.capacidad == Capacidad::Manual
+                    || estado_op == Some(EstadoOperacion::Manual)
+                {
+                    manuales.push(format!(
+                        "- {herramienta}: intervención manual — {}",
+                        motivo_limpio(&razon)
+                    ));
+                } else if resultado.capacidad == Capacidad::Exportacion
+                    || estado_op == Some(EstadoOperacion::Exportacion)
+                {
+                    exportacion.push(format!(
+                        "- {herramienta}: destino de exportación (no es una comprobación)"
+                    ));
+                } else if estado_op == Some(EstadoOperacion::Ausente)
+                    || razon.to_lowercase().contains("herramienta ausente")
+                    || razon.contains("program not found")
+                {
+                    ausentes.push(format!(
+                        "- {herramienta}: herramienta ausente (no incluida en el paquete ni en PATH)"
+                    ));
+                } else if razon.to_lowercase().contains("deshabilitada") {
+                    deshabilitadas
+                        .push(format!("- {herramienta}: deshabilitada por configuración"));
+                } else {
+                    omitidas_otras.push(format!(
+                        "- {herramienta}: omitida — {}",
+                        motivo_limpio(&razon)
+                    ));
+                }
+            }
+            EstadoTarea::Pendiente | EstadoTarea::EnCurso => {
+                pendientes.push(format!("- {herramienta}: pendiente"));
+            }
+        }
+    }
+
+    agregar_grupo_md(&mut md, "### Ejecutadas con resultados", &con_resultados);
+    agregar_grupo_md(&mut md, "### Ejecutadas sin hallazgos", &sin_hallazgos);
+    agregar_grupo_md(&mut md, "### Fallidas", &fallidas);
+    agregar_grupo_md(&mut md, "### Omitidas: herramienta ausente", &ausentes);
+    agregar_grupo_md(
+        &mut md,
+        "### Omitidas: deshabilitadas por configuración",
+        &deshabilitadas,
+    );
+    agregar_grupo_md(
+        &mut md,
+        "### Omitidas por alcance/configuración",
+        &omitidas_otras,
+    );
+    agregar_grupo_md(&mut md, "### Intervención manual", &manuales);
+    agregar_grupo_md(&mut md, "### Destinos de exportación", &exportacion);
+    agregar_grupo_md(&mut md, "### Pendientes", &pendientes);
+    if agentes_total > 0 {
+        md.push(String::new());
+        md.push("### Agentes internos".into());
+        md.push(String::new());
+        md.push(format!(
+            "- Análisis, validación y síntesis: {agentes_completadas}/{agentes_total} completadas."
+        ));
+        md.extend(agentes_fallidas);
+    }
+
+    if !informe.observaciones.is_empty() {
+        md.push(String::new());
+        md.push("## Evidencias".into());
+        md.push(String::new());
+        md.extend(
+            informe
+                .observaciones
+                .iter()
+                .map(|texto| format!("- {}", linea(texto))),
+        );
+    }
+
+    md.push(String::new());
+    md.push("## Hallazgos".into());
+    md.push(String::new());
+    if informe.hallazgos.is_empty() {
+        md.push("- No hay hallazgos registrados.".into());
+    }
+    for hallazgo in &informe.hallazgos {
+        let validacion = match &hallazgo.validacion {
+            Validacion::Pendiente { dato_faltante } => {
+                format!("pendiente de validación ({})", motivo_limpio(dato_faltante))
+            }
+            Validacion::Descartada { motivo } => {
+                format!("descartado ({})", motivo_limpio(motivo))
+            }
+            Validacion::Confirmada { id_evidencia } => {
+                format!("confirmado por {id_evidencia}")
+            }
+        };
+        md.push(format!("- **Activo:** {}", linea(&hallazgo.activo)));
+        md.push(format!(
+            "  - **Conclusión:** {}",
+            linea(&hallazgo.conclusion)
+        ));
+        md.push(format!("  - **Validación:** {validacion}"));
+        md.push(format!(
+            "  - **Severidad:** {} · **Confianza:** {:?}",
+            hallazgo.severidad, hallazgo.confianza
+        ));
+        md.push(format!(
+            "  - **Impacto:** {}",
+            motivo_limpio(&hallazgo.impacto)
+        ));
+        md.push(format!(
+            "  - **Evidencias:** {}",
+            referencias(&hallazgo.evidencias)
+        ));
+    }
+
+    md.push(String::new());
+    md.push("## Evaluación del servidor".into());
+    md.push(String::new());
+    let lineas_evaluacion: Vec<String> = informe.evaluacion_servidor.lines().map(linea).collect();
+    md.push(lineas_evaluacion.join("\n\n"));
+
+    md.push(String::new());
+    md.push("## Limitaciones".into());
+    md.push(String::new());
+    if informe.limitaciones.is_empty() {
+        md.push("- Ninguna registrada.".into());
+    } else {
+        md.extend(
+            informe
+                .limitaciones
+                .iter()
+                .map(|item| format!("- {}", linea(item))),
+        );
+    }
+
+    md.push(String::new());
+    md.push("## Correcciones priorizadas".into());
+    md.push(String::new());
+    if informe.correcciones.is_empty() {
+        md.push("- No hay correcciones registradas.".into());
+    } else {
+        md.extend(informe.correcciones.iter().map(|item| {
+            format!(
+                "- **Prioridad {:?}:** {}",
+                item.prioridad,
+                linea(&item.descripcion)
+            )
+        }));
+    }
+
+    if !informe.activos_descubiertos.is_empty() {
+        md.push(String::new());
+        md.push("## Activos descubiertos (inventario, no vulnerabilidades)".into());
+        md.push(String::new());
+        md.extend(
+            informe
+                .activos_descubiertos
+                .iter()
+                .map(|activo| format!("- {}", linea(activo))),
+        );
+    }
+
+    md.push(String::new());
+    md.push("---".into());
+    md.push(String::new());
+    md.push("_Informe determinista generado por pentsts. Los hallazgos de escáneres quedan pendientes de validación y no constituyen vulnerabilidades confirmadas._".into());
+    md.push(String::new());
+    md.join("\n")
+}
+
+fn agregar_grupo_md(lineas: &mut Vec<String>, titulo: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    lineas.push(String::new());
+    lineas.push(titulo.to_owned());
+    lineas.push(String::new());
+    lineas.extend(items.iter().cloned());
+}
+
 fn agregar_grupo(lineas: &mut Vec<String>, titulo: &str, items: &[String]) {
     if items.is_empty() {
         return;
