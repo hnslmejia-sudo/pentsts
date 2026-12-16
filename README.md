@@ -11,7 +11,7 @@ Las herramientas externas se ejecutan con **programa y argumentos separados (sin
 No necesitas instalar Rust ni compiladores. Las releases publicadas por el workflow incluyen en el `.zip`/`.tar.xz` de cada plataforma la carpeta `herramientas/` con versiones fijas y verificadas por SHA256 de:
 
 - `httpx` 1.13.1, `nuclei` 3.11.1, `katana` 1.9.0, `subfinder` 2.17.0, `ffuf` 2.3.0, `gobuster` 3.8.2, `webanalyze` 0.4.6 y `naabu` 2.8.0.
-- Plantillas curadas de Nuclei (`recursos/nuclei-templates`, 48 plantillas oficiales de exposición/misconfiguración/tecnologías más 3 propias), el catálogo `technologies.json` de webanalyze y una lista de palabras común para `ffuf`/`gobuster`.
+- 51 plantillas curadas de Nuclei (`recursos/nuclei-templates`: 48 plantillas oficiales de exposición/misconfiguración/tecnologías más 3 propias: `directory-listing.yaml`, `dotenv-exposure.yaml` y `robots-txt.yaml`), el catálogo `technologies.json` de webanalyze y una lista de palabras común para `ffuf`/`gobuster`.
 - `pentsts` detecta automáticamente `herramientas/bin` junto al ejecutable (o en el directorio padre) y no requiere editar rutas. También puedes forzar la ubicación con la variable de entorno `PENTSTS_HERRAMIENTAS`.
 
 Instalación en Windows x64 (PowerShell 5.1 o posterior), descarga el paquete completo, verifica SHA256, instala `pentsts.exe` + `herramientas/` en `%LOCALAPPDATA%\pentsts\app` y añade el directorio al `PATH` del usuario:
@@ -34,11 +34,13 @@ Instalación en Windows x64 (PowerShell 5.1 o posterior), descarga el paquete co
 
 También puedes descargar manualmente `pentsts-x86_64-pc-windows-msvc.zip` desde [Releases](https://github.com/hnslmejia-sudo/pentsts/releases/latest), descomprimirlo y ejecutar `pentsts.exe` desde la carpeta extraída (conservando `herramientas/` al lado del ejecutable).
 
-En Linux y macOS, el instalador completo descarga el `.tar.xz` con herramientas incluidas, verifica SHA256, instala en `~/.local/share/pentsts/app` y crea el enlace `~/.local/bin/pentsts`:
+En Linux y macOS Intel, el instalador completo descarga el `.tar.xz` con herramientas incluidas, verifica SHA256, instala en `~/.local/share/pentsts/app` y crea el enlace `~/.local/bin/pentsts`:
 
 ~~~sh
 curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/hnslmejia-sudo/pentsts/main/scripts/install-completo.sh | sh
 ~~~
+
+> Nota: las releases actuales incluyen Windows x64, Linux x64/ARM (gnu y musl) y macOS Intel. El binario de macOS ARM (`aarch64-apple-darwin`) está omitido temporalmente porque GitHub Actions cancela ese job sin asignar runner; se puede reactivar cuando haya capacidad estable.
 
 Comprueba la instalación con `pentsts --version` y `pentsts --help`. Si PowerShell no encuentra `pentsts` después de instalarlo, abre una terminal nueva. El `.msi` y los instaladores `pentsts-installer.ps1`/`.sh` generados por cargo-dist instalan solo el ejecutable `pentsts`; para obtener el paquete con herramientas usa el instalador completo o el `.zip`/`.tar.xz`.
 
@@ -60,7 +62,7 @@ Para compilar y ejecutar desde la copia de trabajo: `cargo run --locked -- --hel
 
 El binario de `pentsts` no necesita Rust en tiempo de ejecución. Las herramientas externas son opcionales: solo se ejecutan las que estén habilitadas en `herramientas.toml` y disponibles en el sistema; las ausentes se registran sin abortar el resto.
 
-| Componente | Windows | Linux | macOS |
+| Componente | Windows x64 | Linux x64/ARM | macOS Intel |
 | --- | --- | --- | --- |
 | `pentsts` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` |
 | `http-head`, `whois-rdap` | Comprobaciones internas (sin instalación adicional) | Internas | Internas |
@@ -104,9 +106,18 @@ Guarda una URL HTTP o HTTPS y establece el alcance inicial: host exacto, ruta `/
 
 Para ampliar rutas, dominios o añadir exclusiones, edita el bloque `[alcance]` de `config.toml` (los mismos campos del tipo `Alcance`: `objetivo`, `dominios`, `rutas`, `exclusiones`).
 
-### `config model <modelo> --variant <variante>`
+### `config model`
 
-Pide la API key de OpenCode por terminal oculta, consulta el catálogo y valida la selección antes de guardarla. Acepta `proveedor/modelo` o solo el ID para el proveedor `opencode`; `--variant default` usa la configuración predeterminada del modelo.
+~~~powershell
+pentsts config model proveedor/modelo --variant low
+~~~
+
+Pide la API key de OpenCode por terminal oculta, consulta el catálogo de modelos de la cuenta en `https://opencode.ai/console/api/v1/models` y valida el modelo y la variante antes de guardarlos. La API key se conserva en el almacén de credenciales del sistema.
+
+- Acepta `proveedor/modelo` (por ejemplo `opencode-go/deepseek-v4.1-flash` o `opencode/deepseek-v4.1-flash-free`) o solo el ID para el proveedor `opencode`.
+- `--variant default` no envía esfuerzo de razonamiento. Otras variantes deben figurar en `capabilities.reasoning.effort` del modelo en el catálogo (por ejemplo `low`, `medium`, `high`, `max`).
+- Si el modelo no figura en el catálogo, el comando lo rechaza antes de guardar nada. Los IDs disponibles son los que devuelve ese endpoint para la cuenta; no se listan desde la CLI.
+- En PowerShell no escribas los marcadores `<modelo>`/`<variante>`: los signos `<` y `>` son operadores de redirección. Usa el nombre real.
 
 ### `herramientas.toml`
 
@@ -190,7 +201,9 @@ Se usan parsers para `http-head`, `whois-rdap`, `webanalyze`, `subfinder`, `http
 
 ## Evidencias, informe y persistencia
 
-Cada ejecución de `pentsts run` guarda automáticamente un informe en Markdown en la carpeta de Descargas del usuario (en Windows `%USERPROFILE%\Downloads\pentsts-informe-<fecha>-<host>.md`; si el nombre ya existe añade `-2`, `-3`, etc.). La base del informe es siempre determinista, generada a partir de las evidencias y la evaluación de `pentsts`. Si hay un modelo de OpenCode configurado y hubo evidencias, el Markdown incluye además una sección **Resumen de OpenCode** marcada como análisis complementario sujeto a validación. Puede cambiarse la carpeta de destino con la variable de entorno `PENTSTS_DESCARGAS`.
+Cada ejecución de `pentsts run` guarda automáticamente un informe en Markdown en la carpeta de Descargas del usuario (en Windows `%USERPROFILE%\Downloads\pentsts-informe-<fecha>-<host>.md`; si el nombre ya existe añade `-2`, `-3`, etc.). La base del informe es siempre determinista, generada a partir de las evidencias y la evaluación de `pentsts`. Si hay un modelo de OpenCode configurado y hubo evidencias, el Markdown incluye además una sección **Resumen de OpenCode (análisis complementario sujeto a validación)** con el texto del modelo y el consumo de tokens. El archivo se muestra con la ruta final en la última línea de la salida de `pentsts run`. Puede cambiarse la carpeta de destino con la variable de entorno `PENTSTS_DESCARGAS`.
+
+El informe Markdown contiene: encabezado con ejecución, fecha, objetivo y estado; **Alcance autorizado**; **Alcance real**; **Resumen de OpenCode** (si está disponible); **Cobertura**; **Evidencias**; **Hallazgos**; **Evaluación del servidor**; **Limitaciones**; **Correcciones priorizadas** y **Activos descubiertos**.
 
 Cada ejecución se guarda además en `%LOCALAPPDATA%\pentsts\ejecuciones\ejecucion-<id>.json` en Windows (directorio local de datos del usuario en otros sistemas). Los artefactos de cada operación se guardan en `ejecuciones/ejecucion-<id>/tarea-<n>.stdout.txt`, `.stderr.txt` y `.resultado.txt` cuando la herramienta escribe un archivo de salida.
 
@@ -206,7 +219,22 @@ El informe muestra:
 
 ### OpenCode
 
-La coordinación y el informe se generan siempre en Rust. Si hay modelo configurado y evidencias, se envían como máximo 30 evidencias resumidas (identificador y observación ya recortada) a OpenCode para obtener un resumen complementario. El cliente envía su propio User-Agent y una cabecera `x-opencode-session` estable durante la ejecución (requisito de OpenCode Go). Se registra el consumo de tokens disponible (`uso_ia`) en el informe. Si OpenCode falla o no hay credencial, se conserva el análisis determinista y se añade una limitación con el código y el mensaje devuelto por el servidor. El texto del modelo se presenta como análisis complementario **sujeto a validación** y no crea hallazgos confirmados por sí solo. El archivo Markdown guardado automáticamente en Descargas incluye este resumen en su propia sección cuando está disponible.
+La coordinación y el informe se generan siempre en Rust. Si hay modelo configurado y evidencias, se envían como máximo 30 evidencias resumidas (identificador y observación ya recortada) a OpenCode para obtener un resumen complementario en español, limitado a hallazgos, incertidumbre y correcciones. El cliente:
+
+- Se identifica con `User-Agent: pentsts/<versión> (+https://github.com/hnslmejia-sudo/pentsts)`.
+- Envía una cabecera `x-opencode-session` estable durante la ejecución (requisito de OpenCode Go para enrutar y cachear conversaciones).
+- Usa el protocolo que el catálogo asigne al modelo: `responses` o `chat-completions`, con un máximo de 4096 tokens de salida.
+- Adjunta como máximo 30 evidencias y registra el consumo de tokens disponible (`uso_ia`) en el informe y en el Markdown.
+
+El texto del modelo se presenta como análisis complementario **sujeto a validación** y no crea hallazgos confirmados por sí solo. El archivo Markdown guardado automáticamente en Descargas incluye este resumen en su propia sección cuando está disponible.
+
+Si OpenCode falla, no hay modelo configurado o no hay credencial, se conserva el análisis determinista y se añade una limitación. Los errores HTTP no catalogados incluyen el código y el mensaje devuelto por el servidor; los casos habituales se muestran así:
+
+- **401**: OpenCode rechazó la credencial.
+- **403**: la credencial no tiene acceso al recurso o la suscripción no cubre el modelo.
+- **429**: OpenCode indicó un límite de solicitudes; es habitual con modelos gratuitos. El informe determinista se guarda igualmente.
+- **400**: solicitud inválida; el detalle del servidor se añade a la limitación.
+- **Tiempo agotado / conexión**: no hubo respuesta dentro del tiempo de espera o falló la comunicación.
 
 ## Modo de importación (`--manifest`)
 
@@ -227,15 +255,15 @@ herramienta = "httpx"
 ruta = "httpx.txt"
 
 [[revisiones]]
-origen = 2
-decision = { tipo = "confirmar", respaldo = 2, conclusion = "Falta el control en la respuesta revisada", impacto = "El informe documenta el control ausente", confianza = "Media", severidad = "Alta", correccion = { prioridad = "Alta", descripcion = "Aplicar el control y revisar la respuesta" } }
+origen = 1
+decision = { tipo = "confirmar", respaldo = 1, conclusion = "Falta el control en la respuesta revisada", impacto = "El informe documenta el control ausente", confianza = "Media", severidad = "Alta", correccion = { prioridad = "Alta", descripcion = "Aplicar el control y revisar la respuesta" } }
 
 [[atribuciones]]
-evidencia = 2
+evidencia = 1
 componente = "proxy_o_cdn"
 ~~~
 
-Para descartar una hipótesis usa `tipo = "descartar"` con `motivo`. Valores de `confianza` y `prioridad`: `Baja`, `Media`, `Alta`; de `severidad`: `Critica`, `Alta`, `Media`, `Baja`, `Informativa`; de `componente`: `aplicacion_publica`, `proxy_o_cdn`, `servidor_de_origen`. Las evidencias se numeran según el orden del catálogo, no del manifiesto: verifica los IDs en la primera ejecución antes de escribir decisiones.
+Para descartar una hipótesis usa `tipo = "descartar"` con `motivo`. Valores de `confianza` y `prioridad`: `Baja`, `Media`, `Alta`; de `severidad`: `Critica`, `Alta`, `Media`, `Baja`, `Informativa`; de `componente`: `aplicacion_publica`, `proxy_o_cdn`, `servidor_de_origen`. En el modo `--manifest` las evidencias se numeran según el orden de las fuentes en el archivo (la primera fuente es `evidencia-1`); en el modo autónomo siguen el orden del catálogo. Verifica los IDs en la primera ejecución antes de escribir decisiones.
 
 Formatos admitidos en importación: RDAP/WHOIS, Webanalyze JSON, dominios por línea (`subfinder`), httpx texto/JSONL, Naabu JSONL, Katana texto, Nuclei texto/JSONL, ffuf JSON, Gobuster y JSON de revisión de `http-head`. Solo se aceptan las 10 claves del catálogo actual.
 
@@ -246,11 +274,11 @@ cargo test
 cargo build --locked
 ~~~
 
-La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herramienta ausente, versión incompatible, argumentos redactados), respuestas HTTP locales y redirecciones fuera de alcance, validación de alcance y exclusiones, planificación autónoma con las 10 comprobaciones, persistencia de artefactos, modo de importación, resolución de herramientas empaquetadas y fallo/éxito de OpenCode. La distribución usa `cargo-dist` y GitHub Actions (`.github/workflows/release.yml`).
+La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herramienta ausente, versión incompatible, argumentos redactados), respuestas HTTP locales y redirecciones fuera de alcance, validación de alcance y exclusiones, planificación autónoma con las 10 comprobaciones, persistencia de artefactos, modo de importación, resolución de herramientas empaquetadas, extracción y saneamiento de errores de OpenCode, generación de sesión y registro del resumen/consumo de OpenCode. La distribución usa `cargo-dist` y GitHub Actions (`.github/workflows/release.yml`).
 
-El empaquetado de herramientas se realiza en `.github/build-setup.yml` mediante `scripts/preparar_herramientas.py`: descarga versiones fijas con SHA256, extrae los binarios en `herramientas/bin`, copia las plantillas de `recursos/nuclei-templates` y la lista común, y `dist-workspace.toml` incluye esa carpeta en los archivos `.zip`/`.tar.xz` de cada target. Para regenerar la configuración de cargo-dist localmente usa `dist generate`.
+El empaquetado de herramientas se realiza en `.github/build-setup.yml` mediante `scripts/preparar_herramientas.py`: descarga versiones fijas con SHA256, extrae los binarios en `herramientas/bin`, copia las plantillas de `recursos/nuclei-templates` y la lista común, y `dist-workspace.toml` incluye esa carpeta en los archivos `.zip`/`.tar.xz` de cada target. Los targets actuales de release son `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` y `x86_64-apple-darwin`; `aarch64-apple-darwin` está omitido temporalmente por falta de runner en GitHub Actions. Para regenerar la configuración de cargo-dist localmente usa `dist generate`.
 
-**Alcance de la verificación:** la compilación, las pruebas unitarias y el flujo CLI se verificaron en local con ejecutables simulados y un servidor HTTP local. Las herramientas externas empaquetadas (httpx, Nuclei, Katana, Subfinder, ffuf, Gobuster, Webanalyze y Naabu) también se ejecutaron contra un objetivo autorizado durante la validación de las versiones 0.5.0/0.6.0.
+**Alcance de la verificación:** la compilación, las pruebas unitarias y el flujo CLI se verificaron en local con ejecutables simulados y un servidor HTTP local. Las herramientas externas empaquetadas (httpx, Nuclei, Katana, Subfinder, ffuf, Gobuster, Webanalyze y Naabu) también se ejecutaron contra un objetivo autorizado durante la validación de las versiones 0.5.0–0.8.1, incluido el resumen de OpenCode con `opencode-go/deepseek-v4.1-flash` en 0.8.1.
 
 ## Organización del código
 
@@ -265,7 +293,9 @@ El empaquetado de herramientas se realiza en `.github/build-setup.yml` mediante 
 | `agentes.rs`, `evaluacion.rs`, `opencode.rs` | Análisis/validación/síntesis, informe y adaptador OpenCode. |
 | `scripts/preparar_herramientas.py`, `.github/build-setup.yml` | Descarga y empaqueta herramientas portables verificadas en las releases. |
 | `scripts/install-completo.ps1`, `scripts/install-completo.sh` | Instaladores del paquete completo con herramientas incluidas. |
-| `recursos/nuclei-templates/` | Plantillas básicas empaquetadas para Nuclei. |
+| `recursos/nuclei-templates/` | 51 plantillas curadas empaquetadas para Nuclei (48 oficiales + 3 propias). |
+| `recursos/technologies.json` | Catálogo de tecnologías para webanalyze. |
+| `README.md`, `herramientas.ejemplo.toml` | Documentación del proyecto y configuración de herramientas de ejemplo. |
 
 ## Uso responsable
 
