@@ -70,7 +70,24 @@ try {
     }
 
     $extract = Join-Path $tmp "extract"
-    Expand-Archive -Path $zipPath -DestinationPath $extract -Force
+    if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
+    # Expand-Archive de PowerShell 5.1 falla con algunas entradas de directorio
+    # generadas por zip; ZipFile y tar.exe manejan el archivo de forma estable.
+    $extraido = $false
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extract)
+        $extraido = $true
+    } catch {
+        $extraido = $false
+    }
+    if (-not $extraido) {
+        if (-not (Test-Path $extract)) { New-Item -ItemType Directory -Force -Path $extract | Out-Null }
+        & tar.exe -xf $zipPath -C $extract
+        if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo extraer el paquete descargado."
+        }
+    }
     $exe = Get-ChildItem -Path $extract -Recurse -Filter "pentsts.exe" | Select-Object -First 1
     if ($null -eq $exe) {
         throw "El paquete no contiene pentsts.exe."
