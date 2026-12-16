@@ -1,9 +1,10 @@
 //! Coordina las fases de revisión, tanto en modo de importación local como en
 //! modo autónomo con ejecución de herramientas configuradas.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use crate::dominio::RegistroEjecucion;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
@@ -12,18 +13,18 @@ use std::time::{Duration, Instant};
 
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::agentes::{self, DecisionAnalista, RevisionAnalista};
-use crate::alcance::AlcanceValidado;
-use crate::almacenamiento::{Almacenamiento, ErrorAlmacenamiento, RegistroEjecucion};
-use crate::catalogo;
-use crate::config_herramientas::{ConfigHerramientas, HerramientaResuelta, sustituir_argumentos};
+use crate::aplicacion::agentes::{self, DecisionAnalista, RevisionAnalista};
+use crate::aplicacion::evaluar::{self as evaluacion, Atribucion, ErrorEvaluacion};
+use crate::aplicacion::planificar::{self as planificador, ErrorPlanificacion, FuenteDisponible};
+use crate::dominio::alcance::AlcanceValidado;
 use crate::dominio::{
     Alcance, Capacidad, DetalleOperacion, EstadoOperacion, EstadoTarea, IdEjecucion, IdEvidencia,
     IdTarea, Informe, Plan, Rol, Tarea, UsoTokensInforme,
 };
-use crate::ejecutor::{self, CANCELADO, ErrorLanzamiento, SalidaProceso};
-use crate::evaluacion::{self, Atribucion, ErrorEvaluacion};
-use crate::planificador::{self, ErrorPlanificacion, FuenteDisponible};
+use crate::infraestructura::almacenamiento::{Almacenamiento, ErrorAlmacenamiento};
+use crate::infraestructura::config_herramientas::ConfigHerramientas;
+use crate::infraestructura::herramientas::catalogo;
+use crate::infraestructura::procesos::CANCELADO;
 
 /// Asocia la referencia que entra al plan con el archivo elegido por el usuario.
 pub struct InformeLocal<'a> {
@@ -38,7 +39,7 @@ pub struct SolicitudRevision<'a> {
     pub fecha: &'a str,
     pub max_muestra: usize,
     pub revisiones: &'a [RevisionAnalista],
-    pub modelo: Option<&'a crate::config::ConfigModelo>,
+    pub modelo: Option<&'a crate::infraestructura::configuracion::ConfigModelo>,
     pub atribuciones: &'a [Atribucion],
 }
 
@@ -48,7 +49,7 @@ pub struct SolicitudAutonoma<'a> {
     pub fecha: &'a str,
     pub max_muestra: usize,
     pub config: &'a ConfigHerramientas,
-    pub modelo: Option<&'a crate::config::ConfigModelo>,
+    pub modelo: Option<&'a crate::infraestructura::configuracion::ConfigModelo>,
 }
 
 #[derive(Debug)]
@@ -92,9 +93,9 @@ impl std::error::Error for ErrorOrquestacion {
     }
 }
 
-fn aplicar_resumen_ia(
+pub(super) fn aplicar_resumen_ia(
     informe: &mut Informe,
-    modelo: Option<&crate::config::ConfigModelo>,
+    modelo: Option<&crate::infraestructura::configuracion::ConfigModelo>,
     evidencias: &[crate::dominio::Evidencia],
 ) {
     let Some(modelo) = modelo.filter(|_| !evidencias.is_empty()) else {
@@ -102,10 +103,11 @@ fn aplicar_resumen_ia(
     };
     // Cota explícita: como máximo 30 evidencias, con observaciones ya recortadas.
     let seleccion: Vec<_> = evidencias.iter().take(30).cloned().collect();
-    let resultado = crate::config::cargar_api_key()
+    let resultado = crate::infraestructura::configuracion::cargar_api_key()
         .map_err(|e| e.to_string())
         .and_then(|clave| {
-            crate::opencode::ClienteOpenCode::conectar(modelo, &clave).map_err(|e| e.to_string())
+            crate::infraestructura::opencode::ClienteOpenCode::conectar(modelo, &clave)
+                .map_err(|e| e.to_string())
         })
         .and_then(|cliente| {
             cliente
@@ -117,7 +119,7 @@ fn aplicar_resumen_ia(
 
 fn aplicar_resultado_ia(
     informe: &mut Informe,
-    resultado: Result<crate::opencode::ResumenOpenCode, String>,
+    resultado: Result<crate::infraestructura::opencode::ResumenOpenCode, String>,
 ) {
     match resultado {
         Ok(valor) => {
@@ -133,128 +135,11 @@ fn aplicar_resultado_ia(
     }
 }
 
-/// Flujo del modo `--manifest`: importa informes locales.
-pub fn ejecutar_revision(
-    almacenamiento: &Almacenamiento,
-    solicitud: SolicitudRevision<'_>,
-) -> Result<Informe, ErrorOrquestacion> {
-    let fecha = solicitud.fecha.trim();
-    if fecha.is_empty() {
-        return Err(ErrorOrquestacion::Evaluacion(ErrorEvaluacion::FechaVacia));
-    }
-    let fuentes: Vec<_> = solicitud
-        .informes
-        .iter()
-        .map(|informe| informe.fuente)
-        .collect();
-    let plan = planificador::planificar(solicitud.id_ejecucion, solicitud.alcance, &fuentes)
-        .map_err(ErrorOrquestacion::Planificacion)?;
-    let etapas = validar_plan(&plan)?;
-    let validado = AlcanceValidado::nuevo(plan.alcance.clone())
-        .map_err(|e| ErrorOrquestacion::Planificacion(ErrorPlanificacion::from(e)))?;
-    let mut archivos = HashMap::new();
-    for informe in solicitud.informes {
-        let referencia = informe.fuente.referencia;
-        if informe.ruta.is_none()
-            && (informe.fuente.herramienta != "http-head"
-                || informe.fuente.activo != plan.alcance.objetivo)
-        {
-            return Err(ErrorOrquestacion::PlanInvalido);
-        }
-        if archivos
-            .insert(referencia, informe.ruta)
-            .is_some_and(|anterior| anterior != informe.ruta)
-        {
-            return Err(ErrorOrquestacion::ReferenciaAmbigua(referencia.to_owned()));
-        }
-    }
-    let mut registro = almacenamiento
-        .crear_ejecucion(plan.clone())
-        .map_err(ErrorOrquestacion::Almacenamiento)?;
-
-    let mut fuentes_importadas = Vec::new();
-    let mut ids_fallidos = HashSet::new();
-    for tarea in etapas.recolecciones {
-        let referencia = &tarea.fuentes_permitidas[0];
-        let ruta = archivos
-            .get(referencia.as_str())
-            .ok_or(ErrorOrquestacion::PlanInvalido)?;
-        let importada = ejecutar_tarea(almacenamiento, &mut registro, tarea, |registro| {
-            let contenido: Box<dyn std::io::Read> = if let Some(ruta) = ruta {
-                let tipo = fs::metadata(ruta)
-                    .map_err(|causa| causa.to_string())?
-                    .file_type();
-                if !tipo.is_file() {
-                    return Err("La fuente debe ser un archivo regular".into());
-                }
-                Box::new(File::open(ruta).map_err(|causa| causa.to_string())?)
-            } else {
-                Box::new(Cursor::new(crate::herramientas::consultar_head(
-                    &plan.alcance.objetivo,
-                    &validado,
-                )?))
-            };
-            let resumen = agentes::recolectar(
-                tarea,
-                referencia,
-                contenido,
-                IdEvidencia::nuevo(tarea.id.valor()),
-                fecha,
-                solicitud.max_muestra,
-            )
-            .map_err(|causa| causa.to_string())?;
-            registro.evidencias.push(resumen.evidencia.clone());
-            Ok((Some(resumen.evidencia.id), resumen))
-        })?;
-        if let Some(resumen) = importada {
-            fuentes_importadas.push(resumen);
-        } else {
-            ids_fallidos.insert(IdEvidencia::nuevo(tarea.id.valor()));
-        }
-    }
-
-    let (revisiones, revisiones_pendientes) =
-        revisiones_con_fuente(solicitud.revisiones, &ids_fallidos);
-    let analisis = ejecutar_tarea(almacenamiento, &mut registro, etapas.analisis, |_| {
-        agentes::analizar(etapas.analisis, &fuentes_importadas)
-            .map(|analisis| (None, analisis))
-            .map_err(|causa| causa.to_string())
-    })?;
-    let revision = cerrar_analisis(
-        almacenamiento,
-        &mut registro,
-        etapas,
-        analisis,
-        revisiones,
-        revisiones_pendientes,
-    )?;
-
-    let ids_disponibles: HashSet<_> = registro
-        .evidencias
-        .iter()
-        .map(|evidencia| evidencia.id)
-        .collect();
-    let (atribuciones, faltantes): (Vec<_>, Vec<_>) = solicitud
-        .atribuciones
-        .iter()
-        .copied()
-        .partition(|a| ids_disponibles.contains(&a.evidencia));
-    let mut informe =
-        evaluacion::generar_informe(&registro, revision.as_ref(), &atribuciones, fecha)
-            .map_err(ErrorOrquestacion::Evaluacion)?;
-    let sin_atribucion: BTreeSet<_> = faltantes.iter().map(|a| a.evidencia).collect();
-    for id in sin_atribucion {
-        informe.limitaciones.push(format!(
-            "No se aplicó la atribución de {id} porque falta esa evidencia."
-        ));
-    }
-    aplicar_resumen_ia(&mut informe, solicitud.modelo, &registro.evidencias);
-    registro.informe = Some(informe.clone());
-    almacenamiento
-        .guardar_avance(&registro)
-        .map_err(ErrorOrquestacion::Almacenamiento)?;
-    Ok(informe)
-}
+pub use super::importar::ejecutar_revision;
+use crate::infraestructura::herramientas::operaciones::{
+    ResultadoTrabajo, Trabajo, ejecutar_trabajo, preparar_trabajo_cli,
+};
+use crate::infraestructura::herramientas::rdap::consultar_rdap;
 
 /// Flujo autónomo de `pentsts run`: planifica, ejecuta herramientas
 /// configuradas, guarda trazas y evidencias, analiza y genera el informe.
@@ -370,7 +255,10 @@ pub fn ejecutar_revision_autonoma(
                     )?;
                     continue;
                 }
-                match crate::herramientas::consultar_head(&importacion.activo, &validado) {
+                match crate::infraestructura::herramientas::http_head::consultar_head(
+                    &importacion.activo,
+                    &validado,
+                ) {
                     Ok(bytes) => {
                         match agentes::recolectar(
                             &tarea,
@@ -686,7 +574,7 @@ pub fn ejecutar_revision_autonoma(
     Ok(informe)
 }
 
-fn ahora() -> String {
+pub(crate) fn ahora() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
@@ -702,393 +590,6 @@ impl RelojExt for Reloj {
     }
 }
 
-/// Consulta RDAP del dominio registrado correspondiente al host indicado.
-/// Usa el bootstrap de IANA para localizar el servidor del TLD y prueba
-/// primero el host completo y luego sus sufijos hasta dos etiquetas, ya que
-/// los subdominios (por ejemplo `x.web.app`) no existen como dominios RDAP.
-fn consultar_rdap(dominio: &str) -> Result<(Vec<u8>, String, String), String> {
-    let cliente = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .user_agent("pentsts/0.5 (+https://github.com/hnslmejia-sudo/pentsts)")
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let host = dominio.trim().trim_end_matches('.').to_ascii_lowercase();
-    let etiquetas: Vec<&str> = host.split('.').filter(|e| !e.is_empty()).collect();
-    if etiquetas.len() < 2 {
-        return Err("El activo no es un dominio consultable por RDAP".into());
-    }
-    let tld = etiquetas[etiquetas.len() - 1];
-    let base = base_rdap(&cliente, tld);
-    let mut candidatos = Vec::new();
-    for inicio in 0..=(etiquetas.len() - 2) {
-        let candidato = etiquetas[inicio..].join(".");
-        if !candidatos.contains(&candidato) {
-            candidatos.push(candidato);
-        }
-    }
-    let mut ultimo_error = String::from("sin respuesta RDAP");
-    for candidato in candidatos {
-        let url = match &base {
-            Some(base) => format!("{}/domain/{candidato}", base.trim_end_matches('/')),
-            None => format!("https://rdap.org/domain/{candidato}"),
-        };
-        match cliente
-            .get(&url)
-            .header("Accept", "application/rdap+json")
-            .send()
-        {
-            Ok(respuesta) if respuesta.status().is_success() => {
-                let bytes = respuesta.bytes().map_err(|e| e.to_string())?;
-                if bytes.len() > 1_048_576 {
-                    return Err("Respuesta RDAP demasiado grande".into());
-                }
-                if bytes.iter().all(|b| b.is_ascii_whitespace()) {
-                    ultimo_error = "respuesta RDAP vacía".into();
-                    continue;
-                }
-                return Ok((bytes.to_vec(), url, candidato));
-            }
-            Ok(respuesta) => {
-                ultimo_error = format!("HTTP {}", respuesta.status().as_u16());
-                if matches!(respuesta.status().as_u16(), 400 | 404) {
-                    continue;
-                }
-                break;
-            }
-            Err(error) => {
-                ultimo_error = format!("{}", error.without_url());
-                break;
-            }
-        }
-    }
-    Err(ultimo_error)
-}
-
-fn base_rdap(cliente: &reqwest::blocking::Client, tld: &str) -> Option<String> {
-    let respuesta = cliente
-        .get("https://data.iana.org/rdap/dns.json")
-        .timeout(Duration::from_secs(5))
-        .send()
-        .ok()?;
-    if !respuesta.status().is_success() {
-        return None;
-    }
-    let bootstrap: serde_json::Value = respuesta.json().ok()?;
-    for servicio in bootstrap.get("services")?.as_array()? {
-        let tlds = servicio.get(0)?.as_array()?;
-        if tlds
-            .iter()
-            .filter_map(|v| v.as_str())
-            .any(|t| t.eq_ignore_ascii_case(tld))
-        {
-            return servicio
-                .get(1)?
-                .as_array()?
-                .first()?
-                .as_str()
-                .map(str::to_owned);
-        }
-    }
-    None
-}
-
-struct Trabajo {
-    tarea: Tarea,
-    programa: String,
-    argumentos: Vec<String>,
-    argumentos_redactados: Vec<String>,
-    timeout: Duration,
-    limite_salida: usize,
-    version_minima: Option<String>,
-    usa_archivo: bool,
-    ruta_salida: Option<std::path::PathBuf>,
-}
-
-struct ResultadoTrabajo {
-    trabajo: Trabajo,
-    version: Option<String>,
-    estado: EstadoOperacion,
-    motivo: Option<String>,
-    salida: Option<SalidaProceso>,
-}
-
-fn preparar_trabajo_cli(
-    almacenamiento: &Almacenamiento,
-    id_ejecucion: IdEjecucion,
-    tarea: &Tarea,
-    activo: &str,
-    resuelta: &HerramientaResuelta,
-    alcance: &AlcanceValidado,
-    _fecha: &str,
-) -> Result<Trabajo, String> {
-    let definicion = catalogo::definicion(&resuelta.clave)
-        .ok_or_else(|| format!("Herramienta desconocida: {}", resuelta.clave))?;
-    alcance
-        .validar_activo(activo, definicion.requiere_url, definicion.agrupa_rutas)
-        .map_err(|e| e.to_string())?;
-    let url = alcance
-        .url_objetivo()
-        .ok_or_else(|| "Objetivo inválido".to_owned())?;
-    let host = url.host_str().unwrap_or("").to_owned();
-    let puerto = url
-        .port_or_known_default()
-        .map(|p| p.to_string())
-        .unwrap_or_default();
-    let usa_archivo =
-        definicion.usa_archivo_salida || resuelta.argumentos.iter().any(|a| a.contains("{salida}"));
-    let ruta_salida = if usa_archivo {
-        let nombre = format!("tarea-{}.salida", tarea.id.valor());
-        let ruta = almacenamiento
-            .preparar_ruta_artefacto(id_ejecucion, &nombre)
-            .map_err(|e| e.to_string())?;
-        Some(ruta)
-    } else {
-        None
-    };
-    let plantilla: Vec<String> = resuelta.argumentos.clone();
-    let recursos = crate::config_herramientas::directorio_herramientas_empaquetadas();
-    let recursos_texto = recursos
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ".".to_owned());
-    let url_fuzz = format!("{}/FUZZ", activo.trim_end_matches('/'));
-    let valores = vec![
-        ("url", activo.to_owned()),
-        ("url_fuzz", url_fuzz),
-        ("host", host.clone()),
-        ("puerto", puerto.clone()),
-        ("dominio", host),
-        (
-            "salida",
-            ruta_salida
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ),
-        ("recursos", recursos_texto),
-    ];
-    let mut argumentos = sustituir_argumentos(&plantilla, &valores)?;
-    if resuelta.clave == "nuclei" && !argumentos.iter().any(|a| a == "-t" || a.starts_with("-t=")) {
-        if let Some(dir) = &recursos {
-            let plantillas = dir.join("nuclei-templates");
-            if plantillas.is_dir() {
-                argumentos.push("-t".into());
-                argumentos.push(plantillas.to_string_lossy().into_owned());
-            }
-        }
-    }
-    if resuelta.clave == "gobuster"
-        && !argumentos
-            .iter()
-            .any(|a| a == "--exclude-length" || a == "--xl" || a.starts_with("--exclude-length="))
-    {
-        if let Some(longitud) = longitud_respuesta_comodin(&url, alcance) {
-            argumentos.push("--exclude-length".into());
-            argumentos.push(longitud.to_string());
-        }
-    }
-    let argumentos_redactados = ejecutor::redactar_argumentos(&argumentos);
-    Ok(Trabajo {
-        tarea: tarea.clone(),
-        programa: resuelta.ruta.clone(),
-        argumentos,
-        argumentos_redactados,
-        timeout: Duration::from_secs(resuelta.timeout_segundos),
-        limite_salida: resuelta.limite_salida_bytes,
-        version_minima: resuelta.version_minima.clone(),
-        usa_archivo,
-        ruta_salida,
-    })
-}
-
-/// Detecta respuestas comodin (por ejemplo una SPA que devuelve 200 para
-/// cualquier ruta) para que Gobuster pueda excluir esa longitud y no fallar.
-fn longitud_respuesta_comodin(url: &url::Url, alcance: &AlcanceValidado) -> Option<usize> {
-    let mut sonda = url.clone();
-    let base = url.path().trim_end_matches('/');
-    let token = format!(
-        "pentsts-comodin-{:x}{:x}",
-        OffsetDateTime::now_utc().unix_timestamp_nanos(),
-        std::process::id()
-    );
-    sonda.set_path(&format!("{base}/{token}"));
-    sonda.set_query(None);
-    alcance.validar_url(sonda.as_str(), true).ok()?;
-    let cliente = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .user_agent("pentsts/0.5 (+https://github.com/hnslmejia-sudo/pentsts)")
-        .timeout(Duration::from_secs(8))
-        .build()
-        .ok()?;
-    let respuesta = cliente.get(sonda).send().ok()?;
-    if !respuesta.status().is_success() {
-        return None;
-    }
-    let bytes = respuesta.bytes().ok()?;
-    if bytes.is_empty() || bytes.len() > 5_000_000 {
-        return None;
-    }
-    Some(bytes.len())
-}
-
-fn ejecutar_trabajo(trabajo: Trabajo, pausa: Duration) -> ResultadoTrabajo {
-    if CANCELADO.load(std::sync::atomic::Ordering::SeqCst) {
-        return ResultadoTrabajo {
-            trabajo,
-            version: None,
-            estado: EstadoOperacion::Cancelada,
-            motivo: Some("Cancelada por el usuario antes de iniciar".into()),
-            salida: None,
-        };
-    }
-    let clave_trabajo = trabajo
-        .tarea
-        .importacion
-        .as_ref()
-        .map(|i| i.herramienta.as_str())
-        .unwrap_or("");
-    let version = if clave_trabajo == "webanalyze" {
-        // webanalyze no expone una opción --version; se comprueba que el
-        // ejecutable exista sin inventar un número de versión.
-        match ejecutor::ejecutar_proceso(
-            &trabajo.programa,
-            &["-h".to_string()],
-            Duration::from_secs(5),
-            16 * 1024,
-            &CANCELADO,
-        ) {
-            Ok(_) => None,
-            Err(ErrorLanzamiento::Ausente(detalle)) => {
-                return ResultadoTrabajo {
-                    trabajo,
-                    version: None,
-                    estado: EstadoOperacion::Ausente,
-                    motivo: Some(format!("Herramienta ausente: {detalle}")),
-                    salida: None,
-                };
-            }
-            Err(ErrorLanzamiento::Otro(detalle)) => {
-                return ResultadoTrabajo {
-                    trabajo,
-                    version: None,
-                    estado: EstadoOperacion::Fallida,
-                    motivo: Some(format!("No se pudo iniciar la herramienta: {detalle}")),
-                    salida: None,
-                };
-            }
-        }
-    } else {
-        match ejecutor::detectar_version(&trabajo.programa, &CANCELADO) {
-            Ok(v) => v,
-            Err(ErrorLanzamiento::Ausente(detalle)) => {
-                return ResultadoTrabajo {
-                    trabajo,
-                    version: None,
-                    estado: EstadoOperacion::Ausente,
-                    motivo: Some(format!("Herramienta ausente: {detalle}")),
-                    salida: None,
-                };
-            }
-            Err(ErrorLanzamiento::Otro(detalle)) => {
-                return ResultadoTrabajo {
-                    trabajo,
-                    version: None,
-                    estado: EstadoOperacion::Fallida,
-                    motivo: Some(format!("No se pudo iniciar la herramienta: {detalle}")),
-                    salida: None,
-                };
-            }
-        }
-    };
-    let minima = trabajo.version_minima.clone();
-    if let Some(minima) = minima {
-        let compatible = version
-            .as_deref()
-            .is_some_and(|v| ejecutor::version_compatible(v, &minima));
-        if !compatible {
-            return ResultadoTrabajo {
-                trabajo,
-                version,
-                estado: EstadoOperacion::VersionIncompatible,
-                motivo: Some(format!(
-                    "Se requiere versión mínima {minima} y la versión detectada no coincide o no se pudo verificar."
-                )),
-                salida: None,
-            };
-        }
-    }
-    let mut salida = match ejecutor::ejecutar_proceso(
-        &trabajo.programa,
-        &trabajo.argumentos,
-        trabajo.timeout,
-        trabajo.limite_salida,
-        &CANCELADO,
-    ) {
-        Ok(s) => s,
-        Err(ErrorLanzamiento::Ausente(detalle)) => {
-            return ResultadoTrabajo {
-                trabajo,
-                version,
-                estado: EstadoOperacion::Ausente,
-                motivo: Some(format!("Herramienta ausente: {detalle}")),
-                salida: None,
-            };
-        }
-        Err(ErrorLanzamiento::Otro(detalle)) => {
-            return ResultadoTrabajo {
-                trabajo,
-                version,
-                estado: EstadoOperacion::Fallida,
-                motivo: Some(format!("No se pudo iniciar la herramienta: {detalle}")),
-                salida: None,
-            };
-        }
-    };
-    let mut estado = salida.estado;
-    let mut motivo = match estado {
-        EstadoOperacion::TiempoAgotado => Some("Tiempo de espera agotado".to_owned()),
-        EstadoOperacion::Cancelada => Some("Cancelada por el usuario".to_owned()),
-        EstadoOperacion::Fallida => Some(format!(
-            "Código de salida {}",
-            salida
-                .codigo_salida
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "desconocido".into())
-        )),
-        _ => None,
-    };
-    if estado == EstadoOperacion::Completada {
-        let contenido_vacio = if trabajo.usa_archivo {
-            trabajo
-                .ruta_salida
-                .as_ref()
-                .and_then(|r| fs::metadata(r).ok())
-                .is_none_or(|m| m.len() == 0)
-        } else {
-            salida.stdout.iter().all(|b| b.is_ascii_whitespace())
-        };
-        if contenido_vacio {
-            estado = EstadoOperacion::SalidaVacia;
-            motivo = Some("La herramienta terminó sin resultados".into());
-        }
-    }
-    if !pausa.is_zero() {
-        thread::sleep(pausa);
-    }
-    let _ = &mut salida;
-    ResultadoTrabajo {
-        trabajo,
-        version,
-        estado,
-        motivo,
-        salida: Some(salida),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn aplicar_resultado_cli(
     almacenamiento: &Almacenamiento,
     registro: &mut RegistroEjecucion,
@@ -1097,7 +598,7 @@ fn aplicar_resultado_cli(
     resultado: &ResultadoTrabajo,
     fecha: &str,
     max_muestra: usize,
-    fuentes_importadas: &mut Vec<crate::herramientas::ResumenFuente>,
+    fuentes_importadas: &mut Vec<crate::infraestructura::herramientas::ResumenFuente>,
 ) -> Result<(), ErrorOrquestacion> {
     let tarea = plan
         .tareas
@@ -1300,7 +801,7 @@ fn guardar_resultado(
         .map_err(ErrorOrquestacion::Almacenamiento)
 }
 
-fn cerrar_analisis(
+pub(super) fn cerrar_analisis(
     almacenamiento: &Almacenamiento,
     registro: &mut RegistroEjecucion,
     etapas: Etapas<'_>,
@@ -1361,14 +862,14 @@ fn cerrar_analisis(
     Ok(revision)
 }
 
-struct Etapas<'a> {
-    recolecciones: &'a [Tarea],
-    analisis: &'a Tarea,
-    validacion: &'a Tarea,
-    sintesis: &'a Tarea,
+pub(super) struct Etapas<'a> {
+    pub(super) recolecciones: &'a [Tarea],
+    pub(super) analisis: &'a Tarea,
+    pub(super) validacion: &'a Tarea,
+    pub(super) sintesis: &'a Tarea,
 }
 
-fn validar_plan(plan: &Plan) -> Result<Etapas<'_>, ErrorOrquestacion> {
+pub(super) fn validar_plan(plan: &Plan) -> Result<Etapas<'_>, ErrorOrquestacion> {
     let [recolecciones @ .., analisis, validacion, sintesis] = plan.tareas.as_slice() else {
         return Err(ErrorOrquestacion::PlanInvalido);
     };
@@ -1407,7 +908,7 @@ fn validar_plan(plan: &Plan) -> Result<Etapas<'_>, ErrorOrquestacion> {
     })
 }
 
-fn revisiones_con_fuente(
+pub(super) fn revisiones_con_fuente(
     revisiones: &[RevisionAnalista],
     ids_fallidos: &HashSet<IdEvidencia>,
 ) -> (Vec<RevisionAnalista>, Vec<String>) {
@@ -1430,7 +931,7 @@ fn revisiones_con_fuente(
     (disponibles, pendientes)
 }
 
-fn ejecutar_tarea<T>(
+pub(super) fn ejecutar_tarea<T>(
     almacenamiento: &Almacenamiento,
     registro: &mut RegistroEjecucion,
     tarea: &Tarea,
@@ -1461,7 +962,7 @@ fn ejecutar_tarea<T>(
     }
 }
 
-fn omitir(
+pub(super) fn omitir(
     almacenamiento: &Almacenamiento,
     registro: &mut RegistroEjecucion,
     tarea: &Tarea,
@@ -1556,9 +1057,9 @@ mod pruebas {
         let mut informe = informe_minimo();
         aplicar_resultado_ia(
             &mut informe,
-            Ok(crate::opencode::ResumenOpenCode {
+            Ok(crate::infraestructura::opencode::ResumenOpenCode {
                 texto: "resumen sujeto a validación".into(),
-                uso: Some(crate::opencode::UsoTokens {
+                uso: Some(crate::infraestructura::opencode::UsoTokens {
                     input_tokens: 10,
                     output_tokens: 5,
                 }),

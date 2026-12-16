@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalogo;
+use crate::infraestructura::herramientas::catalogo;
 
 pub const NOMBRE_ARCHIVO: &str = "herramientas.toml";
 pub const LIMITE_SALIDA_DEFECTO: usize = 1_048_576;
@@ -348,7 +348,7 @@ mod pruebas {
 
     #[test]
     fn archivo_ejemplo_es_cargable_y_resuelve_todo_el_catalogo() {
-        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("herramientas.ejemplo.toml");
+        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("ejemplos/herramientas.toml");
         let config = ConfigHerramientas::cargar(&ruta).unwrap();
         assert_eq!(config.herramientas.len(), catalogo::claves().len());
         for clave in catalogo::claves() {

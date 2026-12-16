@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::alcance::{AlcanceValidado, ErrorAlcance};
-use crate::catalogo::{self, DefinicionHerramienta};
-use crate::config_herramientas::ConfigHerramientas;
+use crate::dominio::alcance::{AlcanceValidado, ErrorAlcance};
 use crate::dominio::{Alcance, Capacidad, IdEjecucion, IdTarea, Importacion, Plan, Rol, Tarea};
-use crate::herramientas::Formato;
+use crate::infraestructura::config_herramientas::ConfigHerramientas;
+use crate::infraestructura::herramientas::Formato;
+use crate::infraestructura::herramientas::catalogo::{self, DefinicionHerramienta};
 
 /// Informe local seleccionado por el usuario. La referencia la resuelve el llamador.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

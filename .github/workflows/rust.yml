@@ -1,0 +1,40 @@
+name: Verificar Rust
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'ejemplos/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/rust.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'ejemplos/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verificar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Preparar Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Verificar formato
+        run: cargo +stable fmt --all --check
+      - name: Ejecutar pruebas unitarias y de integracion
+        run: cargo +stable test --locked

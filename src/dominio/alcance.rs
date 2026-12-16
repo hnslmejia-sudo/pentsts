@@ -7,7 +7,20 @@ use std::net::Ipv6Addr;
 
 use url::{Host, Url};
 
-use crate::dominio::Alcance;
+use serde::{Deserialize, Serialize};
+
+/// Objetivo autorizado y delimitación de la evaluación.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alcance {
+    /// URL del objetivo configurado.
+    pub objetivo: String,
+    /// Dominios autorizados para la evaluación.
+    pub dominios: Vec<String>,
+    /// Rutas autorizadas dentro de los dominios.
+    pub rutas: Vec<String>,
+    /// Activos o rutas excluidos explícitamente.
+    pub exclusiones: Vec<String>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ErrorAlcance {

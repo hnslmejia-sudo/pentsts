@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::config::ConfigModelo;
 use crate::dominio::Evidencia;
+use crate::infraestructura::configuracion::ConfigModelo;
 
 const CATALOGO: &str = "https://opencode.ai/console/api/v1/models";
 const CABECERA_SESION: &str = "x-opencode-session";

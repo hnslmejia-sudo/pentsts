@@ -19,7 +19,7 @@ eula = false
 
 [[bin]]
 name = "pentsts"
-path = "main.rs"
+path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

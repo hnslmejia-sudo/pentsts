@@ -77,7 +77,7 @@ pentsts config target http://127.0.0.1:3000
 pentsts run
 ~~~
 
-Si instalaste el paquete completo no necesitas copiar `herramientas.ejemplo.toml`: los valores predeterminados detectan automáticamente las herramientas incluidas (`httpx`, `nuclei` con sus plantillas curadas, `katana`, `subfinder`, `webanalyze`, `naabu`, `ffuf` y `gobuster` con la lista común) y activan las comprobaciones internas. Copia `herramientas.ejemplo.toml` como `herramientas.toml` solo si quieres personalizar rutas, argumentos, timeouts o deshabilitar alguna herramienta.
+Si instalaste el paquete completo no necesitas copiar `ejemplos/herramientas.toml`: los valores predeterminados detectan automáticamente las herramientas incluidas (`httpx`, `nuclei` con sus plantillas curadas, `katana`, `subfinder`, `webanalyze`, `naabu`, `ffuf` y `gobuster` con la lista común) y activan las comprobaciones internas. Copia `ejemplos/herramientas.toml` como `herramientas.toml` solo si quieres personalizar rutas, argumentos, timeouts o deshabilitar alguna herramienta.
 
 `pentsts run` sin `--manifest`:
 
@@ -127,7 +127,7 @@ Ubicaciones de búsqueda para `pentsts run`:
 2. `herramientas.toml` en el directorio de configuración del usuario (en Windows `%APPDATA%\pentsts\herramientas.toml`).
 3. Si no existe ninguno, se usan los valores predeterminados del catálogo.
 
-El archivo de ejemplo utilizable está en [`herramientas.ejemplo.toml`](herramientas.ejemplo.toml). También puedes generar una plantilla con las mismas claves desde el código (`config_herramientas::ejemplo_toml`).
+El archivo de ejemplo utilizable está en [`ejemplos/herramientas.toml`](ejemplos/herramientas.toml). También puedes generar una plantilla con las mismas claves desde el código (`config_herramientas::ejemplo_toml`).
 
 ~~~toml
 [ajustes]
@@ -282,20 +282,32 @@ El empaquetado de herramientas se realiza en `.github/build-setup.yml` mediante 
 
 ## Organización del código
 
-| Archivos | Responsabilidad |
+El proyecto usa un monolito modular con cuatro capas dentro de `src/`. `src/main.rs` conecta el ejecutable con la biblioteca `src/lib.rs`.
+
+| Directorio | Responsabilidad |
 | --- | --- |
-| `main.rs`, `cli.rs` | Entrada, comandos `config` y `run`, modo autónomo e importación. |
-| `config.rs`, `config_herramientas.rs` | Configuración del usuario y TOML de herramientas. |
-| `dominio.rs`, `almacenamiento.rs` | Tipos compartidos, persistencia JSON y artefactos de salida. |
-| `alcance.rs`, `planificador.rs` | Validación de alcance/exclusiones y planes de revisión. |
-| `catalogo.rs`, `herramientas.rs` | Catálogo de capacidades y parsers de evidencias. |
-| `ejecutor.rs`, `orquestador.rs` | Procesos controlados, concurrencia, cadena de agentes y cierre. |
-| `agentes.rs`, `evaluacion.rs`, `opencode.rs` | Análisis/validación/síntesis, informe y adaptador OpenCode. |
-| `scripts/preparar_herramientas.py`, `.github/build-setup.yml` | Descarga y empaqueta herramientas portables verificadas en las releases. |
-| `scripts/install-completo.ps1`, `scripts/install-completo.sh` | Instaladores del paquete completo con herramientas incluidas. |
-| `recursos/nuclei-templates/` | 51 plantillas curadas empaquetadas para Nuclei (48 oficiales + 3 propias). |
-| `recursos/technologies.json` | Catálogo de tecnologías para webanalyze. |
-| `README.md`, `herramientas.ejemplo.toml` | Documentación del proyecto y configuración de herramientas de ejemplo. |
+| [`src/cli/`](src/cli/) | Argumentos de `config` y `run`, entrada oculta de credenciales y salida de terminal. |
+| [`src/dominio/`](src/dominio/) | Alcance, identificadores, planes, estados, evidencias, hallazgos e informes serializados. |
+| [`src/aplicacion/`](src/aplicacion/) | Configuración, planificación, revisión autónoma, importación, recolección, análisis, validación, síntesis y evaluación. |
+| [`src/infraestructura/`](src/infraestructura/) | TOML, almacén de credenciales, procesos, persistencia, OpenCode y exportación de informes. |
+| [`src/infraestructura/herramientas/`](src/infraestructura/herramientas/) | Catálogo, parsers, adaptadores por herramienta y preparación de operaciones CLI. |
+| [`tests/integracion/`](tests/integracion/), [`tests/fixtures/`](tests/fixtures/) | Verificación del binario compilado y datos de ejemplo utilizados por las pruebas. |
+| [`ejemplos/`](ejemplos/) | Configuración de herramientas y manifiesto de importación de ejemplo. |
+| [`scripts/`](scripts/), `.github/`, `wix/` | Empaquetado de herramientas, instaladores y publicación con cargo-dist. |
+| [`recursos/`](recursos/) | Plantillas de Nuclei y catálogo de tecnologías empaquetados. |
+
+El dominio depende de sus tipos y bibliotecas de datos. La aplicación coordina las fases y utiliza los adaptadores de infraestructura. Los adaptadores concentran el acceso a red, procesos y archivos. Cada herramienta del catálogo tiene su definición y parser en su propio módulo.
+
+~~~mermaid
+flowchart LR
+    CLI[CLI] --> APP[Aplicación]
+    APP --> DOM[Dominio]
+    APP --> INF[Infraestructura]
+    INF --> DOM
+    INF --> EXT[Herramientas, OpenCode y archivos]
+~~~
+
+Para personalizar las herramientas, copia `ejemplos/herramientas.toml` como `herramientas.toml` en tu directorio de trabajo. El manifiesto `ejemplos/informes.toml` referencia un fixture sintético de HTTPX para el activo `http://127.0.0.1:3000/inicio`.
 
 ## Uso responsable
 

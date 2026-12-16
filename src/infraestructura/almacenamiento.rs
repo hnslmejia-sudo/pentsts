@@ -6,21 +6,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
-use serde::{Deserialize, Serialize};
+
 use tempfile::NamedTempFile;
 
-use crate::dominio::{
-    EstadoTarea, Evidencia, Hallazgo, IdEjecucion, Informe, Plan, ResultadoTarea,
-};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegistroEjecucion {
-    pub plan: Plan,
-    pub resultados: Vec<ResultadoTarea>,
-    pub evidencias: Vec<Evidencia>,
-    pub hallazgos: Vec<Hallazgo>,
-    pub informe: Option<Informe>,
-}
+use crate::dominio::{EstadoTarea, IdEjecucion, Plan, RegistroEjecucion, ResultadoTarea};
 
 #[derive(Debug)]
 pub enum ErrorAlmacenamiento {

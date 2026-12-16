@@ -11,8 +11,8 @@ use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use super::credenciales::entrada_credenciales;
 use directories::BaseDirs;
-use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use url::Url;
@@ -21,8 +21,6 @@ use crate::dominio::Alcance;
 
 const NOMBRE_APP: &str = "pentsts";
 const ARCHIVO_CONFIG: &str = "config.toml";
-const SERVICIO_CREDENCIALES: &str = "pentsts";
-const CUENTA_API_KEY: &str = "opencode-api-key";
 
 /// Modelo de OpenCode seleccionado por el usuario.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,16 +271,7 @@ pub(crate) fn guardar_modelo_en(
     Ok(configuracion)
 }
 
-/// Recupera la API key de OpenCode desde el almacén de credenciales del sistema.
-pub fn cargar_api_key() -> Result<String, ErrorConfig> {
-    let entrada = entrada_credenciales()?;
-    match entrada.get_password() {
-        Ok(api_key) => Ok(api_key),
-        Err(keyring::Error::NoEntry) => Err(ErrorConfig::FaltaCredencial),
-        Err(error) => Err(ErrorConfig::AlmacenCredenciales(error)),
-    }
-}
-
+pub use super::credenciales::cargar_api_key;
 /// Carga la configuración y comprueba que existe todo lo necesario para
 /// ejecutar `pentsts run`.
 ///
@@ -383,8 +372,4 @@ fn persistir_configuracion(temporal: NamedTempFile, ruta: &Path) -> Result<(), E
         .persist(ruta)
         .map_err(|error| ErrorConfig::EscribirConfig(error.error))?;
     Ok(())
-}
-
-fn entrada_credenciales() -> Result<Entry, ErrorConfig> {
-    Entry::new(SERVICIO_CREDENCIALES, CUENTA_API_KEY).map_err(ErrorConfig::AlmacenCredenciales)
 }

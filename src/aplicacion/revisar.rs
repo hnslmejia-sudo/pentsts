@@ -1,73 +1,22 @@
-//! Comandos de configuración, revisión autónoma e importación de pentsts.
-
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::agentes::RevisionAnalista;
-use crate::almacenamiento::{Almacenamiento, ErrorAlmacenamiento};
-use crate::config::{self, ConfigModelo, ErrorConfig};
-use crate::config_herramientas::ConfigHerramientas;
-use crate::dominio::{Alcance, IdEjecucion, Informe};
-use crate::evaluacion::{Atribucion, presentar_informe, presentar_informe_markdown};
-use crate::opencode::ClienteOpenCode;
-use crate::orquestador::{
+use crate::aplicacion::agentes::RevisionAnalista;
+use crate::aplicacion::ejecutar::{
     ErrorOrquestacion, InformeLocal, SolicitudAutonoma, SolicitudRevision, ejecutar_revision,
     ejecutar_revision_autonoma,
 };
-use crate::planificador::FuenteDisponible;
+use crate::aplicacion::evaluar::Atribucion;
+use crate::aplicacion::planificar::FuenteDisponible;
+use crate::dominio::{Alcance, IdEjecucion, Informe};
+use crate::infraestructura::almacenamiento::{Almacenamiento, ErrorAlmacenamiento};
+use crate::infraestructura::config_herramientas::ConfigHerramientas;
+use crate::infraestructura::configuracion::ConfigModelo;
 
-#[derive(Parser)]
-#[command(
-    name = "pentsts",
-    version,
-    about = "Revisión de seguridad web con herramientas configuradas e informes locales"
-)]
-struct Cli {
-    #[command(subcommand)]
-    comando: Comando,
-}
-
-#[derive(Subcommand)]
-enum Comando {
-    /// Guarda la configuración del modelo o del objetivo.
-    Config {
-        #[command(subcommand)]
-        comando: Configurar,
-    },
-    /// Ejecuta las herramientas configuradas contra la URL o importa informes con --manifest.
-    Run {
-        /// Archivo TOML que enumera los informes de entrada (modo importación).
-        #[arg(long, value_name = "ARCHIVO")]
-        manifest: Option<PathBuf>,
-        /// Archivo TOML de configuración de herramientas.
-        #[arg(long, value_name = "ARCHIVO")]
-        tools: Option<PathBuf>,
-        /// Observaciones que se incluyen como muestra por archivo.
-        #[arg(long, default_value_t = 5)]
-        max_muestra: usize,
-    },
-}
-
-#[derive(Subcommand)]
-enum Configurar {
-    /// Valida el modelo y la variante en OpenCode y guarda la clave en el sistema.
-    Model {
-        /// Modelo como proveedor/modelo, o como ID del catálogo principal.
-        modelo: String,
-        /// Variante publicada por el modelo. Usa default para su ajuste predeterminado.
-        #[arg(long)]
-        variant: String,
-    },
-    /// Define la URL HTTP o HTTPS y su alcance inicial.
-    Target { url: String },
-}
-
+type ErrorRevision = Box<dyn std::error::Error>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifiesto {
@@ -87,180 +36,14 @@ struct FuenteManifiesto {
     activo: Option<String>,
 }
 
-type ErrorCli = Box<dyn std::error::Error>;
-
-/// Punto de entrada que podrá llamar main.rs.
-pub fn ejecutar() -> ExitCode {
-    crate::ejecutor::instalar_manejador_cancelacion();
-    let args = Cli::parse();
-    match ejecutar_con_perfil(args.comando) {
-        Ok(salida) => match writeln!(io::stdout().lock(), "{salida}") {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("pentsts: {error}");
-                ExitCode::FAILURE
-            }
-        },
-        Err(error) => {
-            eprintln!("pentsts: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn ejecutar_con_perfil(comando: Comando) -> Result<String, ErrorCli> {
-    let ruta_config = config::ruta_configuracion()?;
-    despachar(comando, &ruta_config, Almacenamiento::local)
-}
-
-fn despachar(
-    comando: Comando,
-    ruta_config: &Path,
-    almacenamiento: impl FnOnce() -> Result<Almacenamiento, ErrorAlmacenamiento>,
-) -> Result<String, ErrorCli> {
-    match comando {
-        Comando::Config {
-            comando: Configurar::Model { modelo, variant },
-        } => {
-            let seleccion = ConfigModelo {
-                modelo,
-                variante: variant,
-            };
-            let clave = rpassword::prompt_password("API key de OpenCode: ")?;
-            ClienteOpenCode::conectar(&seleccion, &clave)?;
-            config::guardar_modelo_en(ruta_config, &seleccion.modelo, &seleccion.variante, &clave)?;
-            Ok(format!(
-                "Modelo guardado. {} · variante {}",
-                seleccion.modelo.trim(),
-                seleccion.variante.trim()
-            ))
-        }
-        Comando::Config {
-            comando: Configurar::Target { url },
-        } => {
-            let configuracion = config::guardar_objetivo_en(ruta_config, &url)?;
-            let alcance = configuracion.alcance.ok_or(ErrorConfig::FaltaObjetivo)?;
-            Ok(format!(
-                "Objetivo guardado. {}\nDominio autorizado. {}",
-                alcance.objetivo,
-                alcance.dominios.join(", ")
-            ))
-        }
-        Comando::Run {
-            manifest,
-            tools,
-            max_muestra,
-        } => {
-            let config = config::cargar_configuracion_desde(ruta_config)?;
-            let alcance = config.alcance.ok_or(ErrorConfig::FaltaObjetivo)?;
-            let almacenamiento = almacenamiento()?;
-            let config_herramientas = if manifest.is_none() {
-                if let Some(ruta) = &tools {
-                    Some(ConfigHerramientas::cargar(ruta)?)
-                } else {
-                    let directorio = ruta_config.parent();
-                    let (config_tools, _origen) = ConfigHerramientas::descubrir(directorio)?;
-                    Some(config_tools)
-                }
-            } else {
-                None
-            };
-            let informe = revisar(
-                manifest.as_deref(),
-                config_herramientas.as_ref(),
-                alcance,
-                max_muestra,
-                &almacenamiento,
-                config.modelo.as_ref(),
-            )?;
-            let ruta_informe = guardar_informe_markdown(&informe)?;
-            Ok(format!(
-                "{}\n\nInforme Markdown guardado en: {}",
-                presentar_informe(&informe),
-                ruta_informe.display()
-            ))
-        }
-    }
-}
-
-fn directorio_descargas() -> Option<PathBuf> {
-    if let Ok(valor) = std::env::var("PENTSTS_DESCARGAS") {
-        let valor = valor.trim();
-        if !valor.is_empty() {
-            return Some(PathBuf::from(valor));
-        }
-    }
-    let user = directories::UserDirs::new()?;
-    if let Some(descargas) = user.download_dir() {
-        return Some(descargas.to_path_buf());
-    }
-    Some(user.home_dir().join("Downloads"))
-}
-
-fn guardar_informe_markdown(informe: &Informe) -> io::Result<PathBuf> {
-    let directorio = directorio_descargas().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "No se pudo determinar la carpeta de Descargas",
-        )
-    })?;
-    guardar_informe_markdown_en(informe, &directorio)
-}
-
-fn guardar_informe_markdown_en(informe: &Informe, directorio: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(directorio)?;
-    let base = nombre_informe_markdown(informe);
-    let tallo = base.trim_end_matches(".md");
-    let mut ruta = directorio.join(&base);
-    let mut sufijo = 2u32;
-    while ruta.exists() {
-        ruta = directorio.join(format!("{tallo}-{sufijo}.md"));
-        sufijo += 1;
-    }
-    fs::write(&ruta, presentar_informe_markdown(informe))?;
-    Ok(ruta)
-}
-
-fn nombre_informe_markdown(informe: &Informe) -> String {
-    let digitos: String = informe.fecha.chars().filter(char::is_ascii_digit).collect();
-    let marca = if digitos.len() >= 14 {
-        format!("{}-{}", &digitos[..8], &digitos[8..14])
-    } else {
-        "sin-fecha".to_owned()
-    };
-    let host = url::Url::parse(&informe.alcance.objetivo)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .unwrap_or_else(|| "objetivo".to_owned());
-    let host_limpio: String = host
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(80)
-        .collect();
-    let host_limpio = host_limpio.trim_matches('-');
-    let host_limpio = if host_limpio.is_empty() {
-        "objetivo"
-    } else {
-        host_limpio
-    };
-    format!("pentsts-informe-{marca}-{host_limpio}.md")
-}
-
-fn revisar(
+pub(crate) fn revisar(
     manifest: Option<&Path>,
     herramientas: Option<&ConfigHerramientas>,
     alcance: Alcance,
     max_muestra: usize,
     almacenamiento: &Almacenamiento,
     modelo: Option<&ConfigModelo>,
-) -> Result<Informe, ErrorCli> {
+) -> Result<Informe, ErrorRevision> {
     let ahora = OffsetDateTime::now_utc();
     let fecha = ahora.format(&Rfc3339)?;
     let id_inicial = u64::try_from(ahora.unix_timestamp_nanos())?;
@@ -355,10 +138,15 @@ fn revisar(
 #[cfg(test)]
 mod pruebas_revision {
     use super::*;
-    use crate::dominio::{Capacidad, EstadoTarea};
+    use crate::dominio::{Alcance, Capacidad, EstadoTarea, Informe};
+    use crate::infraestructura::informes::{guardar_informe_markdown_en, presentar_informe};
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::time::Instant;
+    use std::{
+        fs,
+        io::{self, Write},
+    };
 
     fn alcance(objetivo: String) -> Alcance {
         Alcance {

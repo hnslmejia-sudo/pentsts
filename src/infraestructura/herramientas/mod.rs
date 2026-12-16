@@ -2,27 +2,11 @@
 //! herramientas CLI como para informes locales importados con `--manifest`.
 
 use crate::dominio::{Evidencia, IdEvidencia, Tarea};
+pub use crate::dominio::{Formato, FuenteLocal, ResumenFuente};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use url::Url;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Formato {
-    WhoisRdap,
-    Wappalyzer,
-    WebanalyzeJson,
-    DominiosPorLinea,
-    Httpx,
-    Naabu,
-    Katana,
-    Nuclei,
-    FfufJson,
-    Gobuster,
-    ZapJson,
-    RevisionJson,
-    EntregaDeInforme,
-}
 
 /// Herramientas en el orden de revisión acordado, incluidos los destinos de informes.
 pub const CATALOGO: &[(&str, Formato)] = &[
@@ -49,22 +33,6 @@ pub const CATALOGO: &[(&str, Formato)] = &[
     ("dradis", Formato::EntregaDeInforme),
     ("pwndoc", Formato::EntregaDeInforme),
 ];
-
-/// La referencia identifica el archivo autorizado en Tarea::fuentes_permitidas.
-pub struct FuenteLocal<'a, R> {
-    pub herramienta: &'a str,
-    pub referencia: &'a str,
-    pub contenido: R,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct ResumenFuente {
-    pub evidencia: Evidencia,
-    pub observaciones_unicas: usize,
-    pub incluidas: usize,
-    /// Activos descubiertos por la fuente, pendientes de revisión de alcance.
-    pub descubiertos: Vec<String>,
-}
 
 /// El llamador asigna el ID, la fecha y el activo autorizado. El límite solo
 /// afecta a la muestra. El conteo se calcula sobre todo el archivo.
@@ -307,14 +275,6 @@ fn invalido(mensaje: impl Into<String>) -> io::Error {
 }
 
 #[derive(Deserialize)]
-struct DominioRdap {
-    #[serde(rename = "ldhName")]
-    dominio: String,
-    #[serde(default)]
-    status: Vec<String>,
-}
-
-#[derive(Deserialize)]
 struct SitioWappalyzer {
     url: String,
     technologies: Vec<Tecnologia>,
@@ -325,65 +285,6 @@ struct Tecnologia {
     name: String,
     #[serde(default)]
     versions: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct ServicioHttp {
-    url: String,
-    status_code: u16,
-}
-
-#[derive(Deserialize)]
-struct HostWebanalyze {
-    hostname: String,
-    #[serde(default)]
-    matches: Vec<CoincidenciaWebanalyze>,
-}
-
-#[derive(Deserialize)]
-struct CoincidenciaWebanalyze {
-    app_name: String,
-    #[serde(default)]
-    version: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct RegistroNaabu {
-    #[serde(default)]
-    ip: Option<String>,
-    port: u16,
-    #[serde(default)]
-    protocol: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CoincidenciaNuclei {
-    #[serde(rename = "template-id")]
-    plantilla: String,
-    #[serde(rename = "matched-at")]
-    activo: String,
-    #[serde(rename = "matcher-name", default)]
-    matcher: Option<String>,
-    info: InfoPlantilla,
-}
-
-#[derive(Deserialize)]
-struct InfoPlantilla {
-    #[serde(default)]
-    name: Option<String>,
-    severity: String,
-}
-
-#[derive(Deserialize)]
-struct InformeFfuf {
-    results: Vec<ResultadoFfuf>,
-}
-
-#[derive(Deserialize)]
-struct ResultadoFfuf {
-    url: String,
-    status: u16,
-    length: u64,
 }
 
 #[derive(Deserialize)]
@@ -515,19 +416,7 @@ fn leer_observaciones(
     match formato {
         Formato::WhoisRdap if !contenido.starts_with('{') => return leer_whois(contenido, activo),
         Formato::WhoisRdap => {
-            let dominio: DominioRdap = json(contenido)?;
-            if !es_dominio(&dominio.dominio) {
-                return Err(invalido("Nombre de dominio RDAP inválido"));
-            }
-            if es_subdominio_de(activo, &dominio.dominio) {
-                salida.insert(format!("Dominio registrado: {}", dominio.dominio));
-                salida.extend(
-                    dominio
-                        .status
-                        .into_iter()
-                        .map(|s| format!("Estado RDAP: {s}")),
-                );
-            }
+            salida.extend(rdap::leer(contenido, activo)?);
         }
         Formato::Wappalyzer => {
             for sitio in json::<Vec<SitioWappalyzer>>(contenido)? {
@@ -541,168 +430,22 @@ fn leer_observaciones(
             }
         }
         Formato::DominiosPorLinea => {
-            for nombre in contenido.lines().map(str::trim).filter(|s| !s.is_empty()) {
-                if !es_dominio(nombre) {
-                    return Err(invalido("Se esperaba un nombre de dominio por línea"));
-                }
-                if mismo_dominio(nombre, activo) {
-                    salida.insert(format!(
-                        "Nombre observado: {}",
-                        nombre.trim_end_matches('.').to_ascii_lowercase()
-                    ));
-                }
-            }
+            salida.extend(subfinder::leer(contenido, activo)?);
         }
         Formato::Httpx => {
-            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
-                if linea.is_empty() {
-                    continue;
-                }
-                let servicio = if linea.starts_with('{') {
-                    json(linea)
-                } else {
-                    linea
-                        .split_once(char::is_whitespace)
-                        .and_then(|(url, resto)| {
-                            let (estado, _) = campo_entre_corchetes(resto)?;
-                            Some(ServicioHttp {
-                                url: url.to_owned(),
-                                status_code: estado.parse().ok()?,
-                            })
-                        })
-                        .ok_or_else(|| invalido("Se esperaba una URL seguida de su código HTTP"))
-                }
-                .map_err(|e| invalido(format!("httpx, línea {}: {e}", numero + 1)))?;
-                if !(100..=599).contains(&servicio.status_code) {
-                    return Err(invalido(format!(
-                        "httpx, línea {}: código HTTP inválido",
-                        numero + 1
-                    )));
-                }
-                if servicio.url == activo
-                    || Url::parse(&servicio.url)
-                        .ok()
-                        .zip(Url::parse(activo).ok())
-                        .is_some_and(|(a, b)| a == b)
-                {
-                    salida.insert(format!("Estado HTTP: {}", servicio.status_code));
-                }
-            }
+            salida.extend(httpx::leer(contenido, activo)?);
         }
         Formato::WebanalyzeJson => {
-            let mut lineas: Vec<&str> = contenido
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect();
-            let objetos: Vec<HostWebanalyze> = if contenido.trim_start().starts_with('[') {
-                json(contenido)?
-            } else {
-                lineas.retain(|l| l.starts_with('{'));
-                let mut hosts = Vec::new();
-                for linea in lineas {
-                    hosts.push(json(linea)?);
-                }
-                hosts
-            };
-            for host in objetos {
-                if host.hostname == activo || pertenece_al_activo(&host.hostname, activo) {
-                    for coincidencia in host.matches {
-                        let version = coincidencia
-                            .version
-                            .map(|v| format!(" {v}"))
-                            .unwrap_or_default();
-                        salida.insert(format!(
-                            "Tecnología detectada por Webanalyze: {}{version}",
-                            coincidencia.app_name
-                        ));
-                    }
-                }
-            }
+            salida.extend(webanalyze::leer(contenido, activo)?);
         }
         Formato::Naabu => {
-            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
-                if linea.is_empty() {
-                    continue;
-                }
-                let registro: RegistroNaabu = json(linea)
-                    .map_err(|e| invalido(format!("Naabu, línea {}: {e}", numero + 1)))?;
-                let protocolo = registro.protocol.as_deref().unwrap_or("tcp");
-                let ubicacion = registro
-                    .ip
-                    .as_deref()
-                    .filter(|ip| !ip.is_empty())
-                    .map(|ip| format!(" en {ip}"))
-                    .unwrap_or_default();
-                salida.insert(format!(
-                    "Puerto abierto registrado por Naabu: {}/{protocolo}{ubicacion}",
-                    registro.port
-                ));
-            }
+            salida.extend(naabu::leer(contenido, activo)?);
         }
         Formato::Gobuster => {
-            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
-                if linea.is_empty() {
-                    continue;
-                }
-                let Some((ruta, resto)) = linea.split_once("(Status: ") else {
-                    return Err(invalido(format!(
-                        "Gobuster, línea {}: formato no reconocido",
-                        numero + 1
-                    )));
-                };
-                let ruta = ruta.trim();
-                let Some((estado, resto)) = resto.split_once(')') else {
-                    return Err(invalido(format!(
-                        "Gobuster, línea {}: estado HTTP incompleto",
-                        numero + 1
-                    )));
-                };
-                if ruta.is_empty() || estado.parse::<u16>().is_err() {
-                    return Err(invalido(format!(
-                        "Gobuster, línea {}: ruta o estado inválido",
-                        numero + 1
-                    )));
-                }
-                let tamano = resto
-                    .trim()
-                    .strip_prefix("[Size: ")
-                    .and_then(|s| s.split(']').next())
-                    .map(str::trim)
-                    .unwrap_or("");
-                let sufijo = if tamano.is_empty() {
-                    String::new()
-                } else {
-                    format!(", tamaño {tamano}")
-                };
-                salida.insert(format!(
-                    "Ruta descubierta por Gobuster: /{} (HTTP {estado}{sufijo})",
-                    ruta.trim_start_matches('/')
-                ));
-            }
+            salida.extend(gobuster::leer(contenido, activo)?);
         }
         Formato::Katana if !contenido.starts_with('{') => {
-            let mut rutas = BTreeSet::new();
-            for linea in contenido
-                .lines()
-                .map(str::trim)
-                .filter(|linea| !linea.is_empty())
-            {
-                let url =
-                    Url::parse(linea).map_err(|_| invalido("Katana requiere una URL por línea"))?;
-                if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                    return Err(invalido("Katana requiere URLs HTTP o HTTPS"));
-                }
-                if pertenece_al_activo(linea, activo) {
-                    rutas.insert(url.path().to_owned());
-                }
-            }
-            if !rutas.is_empty() {
-                salida.insert(format!(
-                    "Rutas HTTP únicas registradas por Katana: {}",
-                    rutas.len()
-                ));
-            }
+            salida.extend(katana::leer(contenido, activo)?);
         }
         Formato::ZapJson => {
             for sitio in json::<InformeZap>(contenido)?.site {
@@ -717,63 +460,10 @@ fn leer_observaciones(
             }
         }
         Formato::Nuclei => {
-            for (numero, linea) in contenido.lines().map(str::trim).enumerate() {
-                if linea.is_empty() {
-                    continue;
-                }
-                let resultado = if linea.starts_with('{') {
-                    json(linea)
-                } else {
-                    (|| {
-                        let (plantilla, resto) = campo_entre_corchetes(linea)?;
-                        let (_, resto) = campo_entre_corchetes(resto)?;
-                        let (severity, resto) = campo_entre_corchetes(resto)?;
-                        let url = resto.split_whitespace().next()?;
-                        Some(CoincidenciaNuclei {
-                            plantilla: plantilla.to_owned(),
-                            activo: url.to_owned(),
-                            matcher: None,
-                            info: InfoPlantilla {
-                                name: None,
-                                severity: severity.to_owned(),
-                            },
-                        })
-                    })()
-                    .ok_or_else(|| invalido("Formato de línea de Nuclei no reconocido"))
-                }
-                .map_err(|e| invalido(format!("Nuclei, línea {}: {e}", numero + 1)))?;
-                if pertenece_al_activo(&resultado.activo, activo) {
-                    let nombre = resultado
-                        .info
-                        .name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                        .map(|n| format!(" — {n}"))
-                        .unwrap_or_default();
-                    let detalle = resultado
-                        .matcher
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|m| !m.is_empty())
-                        .map(|m| format!(" [{m}]"))
-                        .unwrap_or_default();
-                    salida.insert(format!(
-                        "Plantilla {}{nombre}{detalle} (severidad declarada: {})",
-                        resultado.plantilla, resultado.info.severity
-                    ));
-                }
-            }
+            salida.extend(nuclei::leer(contenido, activo)?);
         }
         Formato::FfufJson => {
-            for resultado in json::<InformeFfuf>(contenido)?.results {
-                if pertenece_al_activo(&resultado.url, activo) {
-                    salida.insert(format!(
-                        "Ruta descubierta por ffuf: {} (HTTP {}, longitud {})",
-                        resultado.url, resultado.status, resultado.length
-                    ));
-                }
-            }
+            salida.extend(ffuf::leer(contenido, activo)?);
         }
         Formato::Katana | Formato::RevisionJson => {
             let revision: Revision = json(contenido)?;
@@ -794,75 +484,6 @@ fn leer_observaciones(
         Formato::EntregaDeInforme => return Err(invalido("Se esperaba una fuente de evidencia")),
     }
     Ok(salida)
-}
-
-pub(crate) fn consultar_head(
-    objetivo: &str,
-    alcance: &crate::alcance::AlcanceValidado,
-) -> Result<Vec<u8>, String> {
-    let url = Url::parse(objetivo).map_err(|e| e.to_string())?;
-    if url.path().contains('%') || url.path().contains("//") || url.path().contains(';') {
-        return Err("Ruta ambigua para comprobar las exclusiones HTTP".into());
-    }
-    alcance
-        .validar_url(objetivo, false)
-        .map_err(|e| e.to_string())?;
-    let cliente = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let respuesta = cliente.head(url.clone()).send().map_err(|e| {
-        if e.is_timeout() {
-            "Tiempo agotado en HEAD".to_owned()
-        } else {
-            format!("Falló la petición HEAD: {}", e.without_url())
-        }
-    })?;
-    let mut resumen = format!("HEAD HTTP {}", respuesta.status().as_u16());
-    if url.scheme() == "https" {
-        resumen.push_str(
-            if respuesta
-                .headers()
-                .contains_key("strict-transport-security")
-            {
-                ". HSTS presente"
-            } else {
-                ". HSTS ausente"
-            },
-        );
-    }
-    let mut observaciones = vec![serde_json::json!({"activo": objetivo, "resumen": resumen})];
-    if let Some(location) = respuesta
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-    {
-        let destino = url.join(location).ok();
-        let resumen_redireccion = match destino.as_ref() {
-            Some(destino) if matches!(destino.scheme(), "http" | "https") => {
-                if alcance
-                    .validar_activo(destino.as_str(), true, false)
-                    .is_ok()
-                {
-                    format!("Redirección dentro del alcance no seguida: {destino}")
-                } else {
-                    format!("Redirección fuera del alcance no seguida: {destino}")
-                }
-            }
-            _ => format!("Redirección no seguida hacia destino no HTTP: {location}"),
-        };
-        observaciones.push(serde_json::json!({
-            "activo": objetivo,
-            "resumen": resumen_redireccion
-        }));
-    }
-    Ok(
-        serde_json::json!({"herramienta":"http-head","observaciones":observaciones})
-            .to_string()
-            .into_bytes(),
-    )
 }
 
 #[cfg(test)]
@@ -907,7 +528,14 @@ mod pruebas {
     #[test]
     fn fixtures_httpx_nuclei_zap_y_nuevas_herramientas() {
         let activo = "http://127.0.0.1:3000/inicio";
-        let httpx = importar_fixture("httpx", activo, include_bytes!("fixtures/httpx.jsonl"));
+        let httpx = importar_fixture(
+            "httpx",
+            activo,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/httpx.jsonl"
+            )),
+        );
         assert!(httpx.evidencia.observacion.contains("Estado HTTP: 200"));
         assert!(
             httpx
@@ -916,7 +544,14 @@ mod pruebas {
                 .any(|u| u == "https://otro.invalid/fuera")
         );
 
-        let nuclei = importar_fixture("nuclei", activo, include_bytes!("fixtures/nuclei.jsonl"));
+        let nuclei = importar_fixture(
+            "nuclei",
+            activo,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/nuclei.jsonl"
+            )),
+        );
         assert!(nuclei.evidencia.observacion.contains("exposed-panel"));
         assert!(
             nuclei
@@ -960,7 +595,10 @@ mod pruebas {
         let zap = importar_fixture(
             "zap-pasivo",
             "http://127.0.0.1:3000",
-            include_bytes!("fixtures/zap.json"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/zap.json"
+            )),
         );
         assert!(
             zap.evidencia
@@ -969,3 +607,17 @@ mod pruebas {
         );
     }
 }
+
+pub mod catalogo;
+mod ffuf;
+mod gobuster;
+pub(crate) mod http_head;
+mod httpx;
+mod katana;
+mod naabu;
+mod nuclei;
+pub(crate) mod rdap;
+mod subfinder;
+mod webanalyze;
+
+pub(crate) mod operaciones;

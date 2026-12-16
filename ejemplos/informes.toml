@@ -1,0 +1,4 @@
+[[informes]]
+herramienta = "httpx"
+ruta = "../tests/fixtures/httpx.jsonl"
+activo = "http://127.0.0.1:3000/inicio"
