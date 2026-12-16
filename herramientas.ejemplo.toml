@@ -12,15 +12,17 @@ pausa_entre_operaciones_ms = 250
 
 [herramientas."http-head"]
 habilitada = true
+# Comprobación interna; no necesita ejecutable.
 
 [herramientas."whois-rdap"]
 habilitada = true
+# Consulta interna por API; no necesita ejecutable.
 
 [herramientas."webanalyze"]
 habilitada = true
 ruta = "webanalyze"
 argumentos = ["-host", "{url}", "-output", "json", "-silent", "-crawl", "0", "-apps", "{recursos}/technologies.json"]
-timeout_segundos = 120
+timeout_segundos = 60
 limite_salida_bytes = 1048576
 
 [herramientas."subfinder"]
@@ -34,7 +36,7 @@ limite_salida_bytes = 1048576
 habilitada = true
 ruta = "httpx"
 argumentos = ["-u", "{url}", "-json", "-silent", "-no-color"]
-timeout_segundos = 120
+timeout_segundos = 60
 limite_salida_bytes = 1048576
 
 [herramientas."naabu"]
@@ -44,32 +46,11 @@ argumentos = ["-host", "{host}", "-json", "-silent", "-no-color", "-duc", "-scan
 timeout_segundos = 120
 limite_salida_bytes = 1048576
 
-[herramientas."testssl.sh"]
-habilitada = true
-ruta = "testssl.sh"
-argumentos = ["--quiet", "--color", "0", "{url}"]
-timeout_segundos = 120
-limite_salida_bytes = 1048576
-
 [herramientas."katana"]
 habilitada = true
 ruta = "katana"
 argumentos = ["-u", "{url}", "-silent"]
-timeout_segundos = 120
-limite_salida_bytes = 1048576
-
-[herramientas."zap-pasivo"]
-habilitada = true
-ruta = "zap-baseline.py"
-argumentos = ["-t", "{url}", "-J", "{salida}"]
-timeout_segundos = 300
-limite_salida_bytes = 1048576
-
-[herramientas."nikto"]
-habilitada = true
-ruta = "nikto"
-argumentos = ["-h", "{url}", "-output", "{salida}", "-Format", "json"]
-timeout_segundos = 300
+timeout_segundos = 60
 limite_salida_bytes = 1048576
 
 [herramientas."nuclei"]
@@ -94,39 +75,3 @@ ruta = "gobuster"
 argumentos = ["dir", "-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-q", "-o", "{salida}", "--no-error", "-t", "5"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
-
-[herramientas."zap-activo"]
-habilitada = false
-ruta = "zap-full-scan.py"
-argumentos = ["-t", "{url}", "-J", "{salida}"]
-timeout_segundos = 600
-limite_salida_bytes = 1048576
-
-[herramientas."sqlmap"]
-habilitada = false
-ruta = "sqlmap"
-# Solo se ejecuta si declaras endpoints parametrizados autorizados aquí:
-# endpoints_autorizados = ["https://ejemplo.test/item?id=1"]
-endpoints_autorizados = []
-timeout_segundos = 120
-limite_salida_bytes = 1048576
-
-[herramientas."metasploit"]
-habilitada = false
-ruta = "msfconsole"
-# Lista blanca definida en el código: solo módulos auxiliary/scanner/http/*
-# http_version, title, options y robots_txt.
-modulos = ["auxiliary/scanner/http/http_version", "auxiliary/scanner/http/title"]
-timeout_segundos = 300
-limite_salida_bytes = 1048576
-
-[herramientas."cvss"]
-habilitada = true
-# vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
-
-# Capacidades manuales (sin CLI/API automatizable en esta integración):
-# - wappalyzer: sin CLI oficial gratuita; usa webanalyze por CLI o importa JSON con --manifest.
-# - burp-community: Burp Suite Community carece de CLI/API de escaneo; intervención manual.
-# - burp-repeater: Repeater es interactivo; intervención manual.
-# Destinos de exportación (no son comprobaciones):
-# - dradis, pwndoc: la exportación se realiza fuera de pentsts.

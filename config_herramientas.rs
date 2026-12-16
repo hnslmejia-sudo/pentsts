@@ -55,12 +55,6 @@ pub struct ConfigHerramienta {
     pub limite_salida_bytes: Option<usize>,
     /// Versión mínima esperada (por ejemplo "1.6.0"). Si se indica, se verifica con --version.
     pub version_minima: Option<String>,
-    /// Endpoints parametrizados autorizados explícitamente para SQLMap.
-    pub endpoints_autorizados: Vec<String>,
-    /// Módulos auxiliares permitidos de Metasploit (subconjunto de la lista del código).
-    pub modulos: Vec<String>,
-    /// Vector CVSS v3.1 para la operación local de CVSS.
-    pub vector: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,9 +74,6 @@ pub struct HerramientaResuelta {
     pub timeout_segundos: u64,
     pub limite_salida_bytes: usize,
     pub version_minima: Option<String>,
-    pub endpoints_autorizados: Vec<String>,
-    pub modulos: Vec<String>,
-    pub vector: Option<String>,
 }
 
 #[derive(Debug)]
@@ -171,12 +162,7 @@ impl ConfigHerramientas {
         let definicion = catalogo::definicion(clave)
             .ok_or_else(|| ErrorConfigHerramientas::Desconocida(clave.to_owned()))?;
         let parcial = self.herramientas.get(clave).cloned().unwrap_or_default();
-        let habilitada = parcial.habilitada.unwrap_or_else(|| {
-            !matches!(
-                definicion.capacidad,
-                crate::dominio::Capacidad::Manual | crate::dominio::Capacidad::Exportacion
-            ) && !matches!(clave, "sqlmap" | "metasploit")
-        });
+        let habilitada = parcial.habilitada.unwrap_or(true);
         if parcial.timeout_segundos == Some(0) {
             return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
                 "{clave}: timeout_segundos debe ser mayor que cero"
@@ -197,13 +183,6 @@ impl ConfigHerramientas {
                 .map(|s| (*s).to_owned())
                 .collect()
         });
-        for modulo in &parcial.modulos {
-            if !catalogo::MODULOS_METASPLOIT_PERMITIDOS.contains(&modulo.as_str()) {
-                return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
-                    "módulo de Metasploit no permitido: {modulo}"
-                )));
-            }
-        }
         Ok(HerramientaResuelta {
             clave: clave.to_owned(),
             habilitada,
@@ -214,9 +193,6 @@ impl ConfigHerramientas {
                 .unwrap_or_else(|| timeout_por_defecto(clave)),
             limite_salida_bytes: parcial.limite_salida_bytes.unwrap_or(LIMITE_SALIDA_DEFECTO),
             version_minima: parcial.version_minima,
-            endpoints_autorizados: parcial.endpoints_autorizados,
-            modulos: parcial.modulos,
-            vector: parcial.vector,
         })
     }
 }
@@ -304,17 +280,14 @@ pub fn ejemplo_toml() -> String {
         "# Configuración de herramientas de pentsts. Copia este archivo como\n# herramientas.toml en el directorio actual o en el directorio de configuración.\n\n[ajustes]\nconcurrencia = 1\npausa_entre_operaciones_ms = 250\n\n",
     );
     for definicion in catalogo::HERRAMIENTAS {
-        if matches!(
-            definicion.capacidad,
-            crate::dominio::Capacidad::Manual | crate::dominio::Capacidad::Exportacion
-        ) {
-            continue;
-        }
         salida.push_str(&format!("[herramientas.\"{}\"]\n", definicion.clave));
-        let habilitada = !matches!(definicion.clave, "sqlmap" | "metasploit");
-        salida.push_str(&format!("habilitada = {habilitada}\n"));
+        salida.push_str("habilitada = true\n");
         if definicion.clave == "http-head" {
             salida.push_str("# Comprobación interna; no necesita ejecutable.\n\n");
+            continue;
+        }
+        if definicion.clave == "whois-rdap" {
+            salida.push_str("# Consulta interna por API; no necesita ejecutable.\n\n");
             continue;
         }
         salida.push_str(&format!("ruta = \"{}\"\n", definicion.clave));
@@ -327,28 +300,11 @@ pub fn ejemplo_toml() -> String {
         salida.push_str(&format!("argumentos = [{args}]\n"));
         salida.push_str(&format!(
             "timeout_segundos = {}\n",
-            if definicion.clave == "nuclei"
-                || definicion.clave == "ffuf"
-                || definicion.clave == "gobuster"
-            {
-                300
-            } else {
-                120
-            }
+            timeout_por_defecto(definicion.clave)
         ));
-        salida.push_str(&format!("limite_salida_bytes = {LIMITE_SALIDA_DEFECTO}\n"));
-        match definicion.clave {
-            "sqlmap" => {
-                salida.push_str("# Declara aquí endpoints parametrizados autorizados, por ejemplo:\n# endpoints_autorizados = [\"https://ejemplo.test/item?id=1\"]\nendpoints_autorizados = []\n\n");
-            }
-            "metasploit" => {
-                salida.push_str("# Módulos auxiliares permitidos (lista blanca en el código):\nmodulos = [\"auxiliary/scanner/http/http_version\", \"auxiliary/scanner/http/title\"]\n\n");
-            }
-            "cvss" => {
-                salida.push_str("# vector = \"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\"\n\n");
-            }
-            _ => salida.push('\n'),
-        }
+        salida.push_str(&format!(
+            "limite_salida_bytes = {LIMITE_SALIDA_DEFECTO}\n\n"
+        ));
     }
     salida
 }
@@ -358,14 +314,21 @@ mod pruebas {
     use super::*;
 
     #[test]
-    fn por_defecto_resuelve_y_rechaza_modulos() {
-        let mut config = ConfigHerramientas::por_defecto();
-        let resuelta = config.resolver("httpx").unwrap();
-        assert!(resuelta.habilitada);
-        assert_eq!(resuelta.timeout_segundos, 60);
-        config.herramientas.get_mut("metasploit").unwrap().modulos =
-            vec!["exploit/multi/handler".into()];
-        assert!(config.resolver("metasploit").is_err());
+    fn por_defecto_resuelve_todo_el_catalogo_habilitado() {
+        let config = ConfigHerramientas::por_defecto();
+        assert_eq!(catalogo::claves().len(), 10);
+        for clave in catalogo::claves() {
+            let resuelta = config.resolver(clave).unwrap();
+            assert!(
+                resuelta.habilitada,
+                "{clave} debe estar habilitada por defecto"
+            );
+        }
+        assert_eq!(config.resolver("httpx").unwrap().timeout_segundos, 60);
+        assert_eq!(config.resolver("nuclei").unwrap().timeout_segundos, 300);
+        assert_eq!(config.resolver("subfinder").unwrap().timeout_segundos, 120);
+        assert!(config.resolver("sqlmap").is_err());
+        assert!(config.resolver("testssl.sh").is_err());
     }
 
     #[test]
@@ -387,20 +350,12 @@ mod pruebas {
     fn archivo_ejemplo_es_cargable_y_resuelve_todo_el_catalogo() {
         let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("herramientas.ejemplo.toml");
         let config = ConfigHerramientas::cargar(&ruta).unwrap();
+        assert_eq!(config.herramientas.len(), catalogo::claves().len());
         for clave in catalogo::claves() {
-            config.resolver(clave).unwrap();
+            assert!(config.resolver(clave).unwrap().habilitada, "{clave}");
         }
-        assert!(
-            config
-                .resolver("sqlmap")
-                .unwrap()
-                .endpoints_autorizados
-                .is_empty()
-        );
         assert!(config.resolver("ffuf").unwrap().habilitada);
         assert!(config.resolver("gobuster").unwrap().habilitada);
-        assert!(!config.resolver("sqlmap").unwrap().habilitada);
-        assert!(!config.resolver("metasploit").unwrap().habilitada);
     }
 
     #[test]
@@ -439,9 +394,10 @@ mod pruebas {
         let config: ConfigHerramientas = toml::from_str(&texto).unwrap();
         assert!(config.herramientas.contains_key("httpx"));
         assert!(config.herramientas.contains_key("http-head"));
+        assert!(!config.herramientas.contains_key("sqlmap"));
         assert!(!config.herramientas.contains_key("burp-community"));
+        assert_eq!(config.herramientas.len(), catalogo::claves().len());
         assert!(config.herramientas["ffuf"].habilitada.unwrap_or(false));
         assert!(config.herramientas["gobuster"].habilitada.unwrap_or(false));
-        assert!(!config.herramientas["sqlmap"].habilitada.unwrap_or(true));
     }
 }

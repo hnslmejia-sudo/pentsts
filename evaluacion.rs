@@ -284,33 +284,13 @@ fn describir_alcance_real(
         .iter()
         .filter(|r| matches!(r.estado, EstadoTarea::Fallida { .. }))
         .count();
-    let manuales = checks
-        .iter()
-        .filter(|r| {
-            matches!(r.estado, EstadoTarea::Omitida { .. })
-                && (r.capacidad == Capacidad::Manual
-                    || r.operacion.as_ref().and_then(|o| o.estado) == Some(EstadoOperacion::Manual))
-        })
-        .count();
-    let exportacion = checks
-        .iter()
-        .filter(|r| {
-            matches!(r.estado, EstadoTarea::Omitida { .. })
-                && (r.capacidad == Capacidad::Exportacion
-                    || r.operacion.as_ref().and_then(|o| o.estado)
-                        == Some(EstadoOperacion::Exportacion))
-        })
-        .count();
     let mut omitidas_total = 0usize;
     let mut ausentes = 0usize;
     let mut deshabilitadas = 0usize;
-    for r in checks.iter().filter(|r| {
-        matches!(r.estado, EstadoTarea::Omitida { .. })
-            && r.capacidad != Capacidad::Manual
-            && r.capacidad != Capacidad::Exportacion
-            && r.operacion.as_ref().and_then(|o| o.estado) != Some(EstadoOperacion::Manual)
-            && r.operacion.as_ref().and_then(|o| o.estado) != Some(EstadoOperacion::Exportacion)
-    }) {
+    for r in checks
+        .iter()
+        .filter(|r| matches!(r.estado, EstadoTarea::Omitida { .. }))
+    {
         omitidas_total += 1;
         let op = r.operacion.as_ref();
         let motivo = op.and_then(|o| o.motivo.as_deref()).unwrap_or("");
@@ -341,10 +321,10 @@ fn describir_alcance_real(
         "Objetivo {}: dominios autorizados [{}], rutas [{}], exclusiones [{}]. \
          Comprobaciones planificadas: {} — {} con resultados, {} ejecutadas sin hallazgos, \
          {} fallidas, {} omitidas ({} herramientas ausentes, {} deshabilitadas, \
-         {} por alcance/configuración), {} manuales, {} destinos de exportación, {} pendientes. \
+         {} por alcance/configuración), {} pendientes. \
          Hallazgos: {} confirmados y {} pendientes de validación. \
-         Las comprobaciones solo cubren las operaciones ejecutadas; las herramientas manuales, \
-         ausentes o no ejecutadas no forman parte de la cobertura efectiva.",
+         Las comprobaciones solo cubren las operaciones ejecutadas; las herramientas ausentes \
+         o no ejecutadas no forman parte de la cobertura efectiva.",
         alcance.objetivo,
         alcance.dominios.join(", "),
         alcance.rutas.join(", "),
@@ -361,8 +341,6 @@ fn describir_alcance_real(
         ausentes,
         deshabilitadas,
         otras_omitidas,
-        manuales,
-        exportacion,
         pendientes,
         confirmados,
         pendientes_hallazgo

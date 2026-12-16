@@ -4,10 +4,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::alcance::{AlcanceValidado, ErrorAlcance, url_http};
+use crate::alcance::{AlcanceValidado, ErrorAlcance};
 use crate::catalogo::{self, DefinicionHerramienta};
 use crate::config_herramientas::ConfigHerramientas;
-use crate::cvss;
 use crate::dominio::{Alcance, Capacidad, IdEjecucion, IdTarea, Importacion, Plan, Rol, Tarea};
 use crate::herramientas::Formato;
 
@@ -138,9 +137,9 @@ pub fn planificar(
     })
 }
 
-/// Plan del modo autónomo: incluye todas las integraciones del catálogo para
-/// que el informe muestre las ejecutables, las manuales, las omitidas y las
-/// incompatibles con el alcance.
+/// Plan del modo autónomo: incluye las herramientas ejecutables del catálogo.
+/// Las que estén deshabilitadas, no apliquen al tipo de objetivo o no puedan
+/// respetar las exclusiones quedan registradas con el motivo de omisión.
 pub fn planificar_autonoma(
     id_ejecucion: IdEjecucion,
     alcance: Alcance,
@@ -149,11 +148,6 @@ pub fn planificar_autonoma(
     let validado = AlcanceValidado::nuevo(alcance).map_err(ErrorPlanificacion::from)?;
     let objetivo = validado.alcance().objetivo.clone();
     let host = validado.host_objetivo();
-    let url_objetivo = validado
-        .url_objetivo()
-        .ok_or(ErrorPlanificacion::ObjetivoInvalido)?;
-    let dominio = url_objetivo.host_str().unwrap_or("").to_owned();
-    let puerto = puerto_de(&url_objetivo);
     let es_ip = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -171,16 +165,8 @@ pub fn planificar_autonoma(
             objetivo.clone()
         };
         let mut nota: Option<String> = None;
-        let mut activos_operacion: Vec<String> = vec![activo.clone()];
 
-        if matches!(definicion.capacidad, Capacidad::Manual) {
-            nota = Some(definicion.descripcion.to_owned());
-        } else if matches!(definicion.capacidad, Capacidad::Exportacion) {
-            nota = Some(format!(
-                "{} La exportación se realiza fuera de las comprobaciones de pentsts.",
-                definicion.descripcion
-            ));
-        } else if !resuelta.habilitada {
+        if !resuelta.habilitada {
             nota = Some("Deshabilitada en la configuración de herramientas.".into());
         } else if validado.tiene_exclusiones() && !definicion.respeta_exclusiones {
             nota = Some(format!(
@@ -190,76 +176,36 @@ pub fn planificar_autonoma(
         } else if matches!(definicion.clave, "whois-rdap" | "subfinder") && es_ip {
             nota =
                 Some("La operación requiere un dominio y el objetivo es una dirección IP.".into());
-        } else if definicion.clave == "sqlmap" {
-            activos_operacion.clear();
-            if resuelta.endpoints_autorizados.is_empty() {
-                nota = Some("Sin endpoints parametrizados autorizados explícitamente; SQLMap no se ejecuta.".into());
-                activos_operacion.push(activo.clone());
-            }
-            for endpoint in &resuelta.endpoints_autorizados {
-                validar_endpoint_sqlmap(&validado, endpoint)?;
-                activos_operacion.push(endpoint.clone());
-            }
-        } else if definicion.clave == "metasploit" {
-            if resuelta.modulos.is_empty() {
-                nota = Some(
-                    "Sin módulos auxiliares permitidos configurados; Metasploit no se ejecuta."
-                        .into(),
-                );
-            }
-        } else if definicion.clave == "cvss" {
-            match &resuelta.vector {
-                Some(vector) => {
-                    cvss::puntuacion_base(vector)
-                        .map_err(|e| ErrorPlanificacion::OperacionInvalida(format!("CVSS: {e}")))?;
-                }
-                None => nota = Some("Sin vector CVSS configurado.".into()),
-            }
         } else {
             let activo_validado = validado
                 .validar_activo(&activo, definicion.requiere_url, definicion.agrupa_rutas)
                 .map_err(ErrorPlanificacion::from)?;
-            let _ = (&activo_validado, &dominio, &puerto);
             if activo_validado.url.is_none() && definicion.requiere_url {
                 nota = Some("El activo no es una URL válida.".into());
             }
         }
 
-        if definicion.clave != "sqlmap" && activos_operacion.len() > 1 {
-            activos_operacion.truncate(1);
-        }
-        for (indice, activo_tarea) in activos_operacion.into_iter().enumerate() {
-            let id = siguiente_id(&tareas);
-            let referencia = if definicion.clave == "sqlmap" && nota.is_none() {
-                format!("{}#{}", definicion.clave, indice)
-            } else {
-                definicion.clave.to_owned()
-            };
-            let proposito = if definicion.capacidad == Capacidad::Manual {
-                format!("Intervención manual requerida: {}", definicion.descripcion)
-            } else if definicion.capacidad == Capacidad::Exportacion {
-                format!("Destino de exportación: {}", definicion.descripcion)
-            } else if nota.is_some() {
-                format!("{}: {}", definicion.clave, nota.clone().unwrap_or_default())
-            } else {
-                format!("Ejecutar {} para {}", definicion.clave, activo_tarea)
-            };
-            tareas.push(Tarea {
-                id,
-                rol: Rol::Recoleccion,
-                proposito,
-                fuentes_permitidas: vec![referencia],
-                importacion: Some(Importacion {
-                    herramienta: definicion.clave.to_owned(),
-                    activo: activo_tarea,
-                }),
-                capacidad: definicion.capacidad,
-                nota: nota.clone(),
-                dependencias: Vec::new(),
-                criterio_cierre: "Registrar la ejecución, sus evidencias o el motivo de omisión."
-                    .into(),
-            });
-        }
+        let id = siguiente_id(&tareas);
+        let proposito = if let Some(nota) = &nota {
+            format!("{}: {}", definicion.clave, nota)
+        } else {
+            format!("Ejecutar {} para {}", definicion.clave, activo)
+        };
+        tareas.push(Tarea {
+            id,
+            rol: Rol::Recoleccion,
+            proposito,
+            fuentes_permitidas: vec![definicion.clave.to_owned()],
+            importacion: Some(Importacion {
+                herramienta: definicion.clave.to_owned(),
+                activo,
+            }),
+            capacidad: definicion.capacidad,
+            nota,
+            dependencias: Vec::new(),
+            criterio_cierre: "Registrar la ejecución, sus evidencias o el motivo de omisión."
+                .into(),
+        });
     }
     agregar_revisiones(&mut tareas);
     Ok(Plan {
@@ -268,37 +214,6 @@ pub fn planificar_autonoma(
         tareas,
         autonomo: true,
     })
-}
-
-fn validar_endpoint_sqlmap(
-    alcance: &AlcanceValidado,
-    endpoint: &str,
-) -> Result<(), ErrorPlanificacion> {
-    let url = url_http(endpoint).ok_or_else(|| {
-        ErrorPlanificacion::OperacionInvalida(format!(
-            "endpoint SQLMap inválido (se requiere URL HTTP/HTTPS): {endpoint}"
-        ))
-    })?;
-    let query = url.query().unwrap_or("");
-    let tiene_parametros = query.split('&').any(|par| {
-        par.split_once('=')
-            .is_some_and(|(k, v)| !k.is_empty() && !v.is_empty())
-    });
-    if !tiene_parametros {
-        return Err(ErrorPlanificacion::OperacionInvalida(format!(
-            "endpoint SQLMap sin parámetros explícitos: {endpoint}"
-        )));
-    }
-    alcance
-        .validar_url(endpoint, false)
-        .map_err(ErrorPlanificacion::from)?;
-    Ok(())
-}
-
-fn puerto_de(url: &url::Url) -> String {
-    url.port_or_known_default()
-        .map(|p| p.to_string())
-        .unwrap_or_default()
 }
 
 fn agregar_revisiones(tareas: &mut Vec<Tarea>) {
@@ -376,27 +291,68 @@ mod pruebas {
     }
 
     #[test]
-    fn plan_autonomo_incluye_todo_el_catalogo_y_capacidades() {
+    fn plan_autonomo_incluye_solo_las_herramientas_que_se_ejecutan() {
+        let plan = planificar_autonoma(
+            IdEjecucion::nuevo(1),
+            Alcance {
+                objetivo: "https://ejemplo.test/".into(),
+                dominios: vec!["ejemplo.test".into()],
+                rutas: vec!["/".into()],
+                exclusiones: vec![],
+            },
+            &ConfigHerramientas::por_defecto(),
+        )
+        .unwrap();
+        let claves: Vec<_> = plan
+            .tareas
+            .iter()
+            .filter(|t| t.rol == Rol::Recoleccion)
+            .filter_map(|t| t.importacion.as_ref().map(|i| i.herramienta.clone()))
+            .collect();
+        assert_eq!(
+            claves,
+            vec![
+                "http-head",
+                "whois-rdap",
+                "webanalyze",
+                "subfinder",
+                "httpx",
+                "naabu",
+                "katana",
+                "nuclei",
+                "ffuf",
+                "gobuster"
+            ]
+        );
+        assert!(
+            plan.tareas
+                .iter()
+                .filter(|t| t.rol == Rol::Recoleccion)
+                .all(|t| t.nota.is_none())
+        );
+        assert!(
+            plan.tareas
+                .iter()
+                .filter(|t| t.rol == Rol::Recoleccion)
+                .all(|t| t.capacidad != Capacidad::Manual && t.capacidad != Capacidad::Exportacion)
+        );
+    }
+
+    #[test]
+    fn objetivo_ip_omite_consulta_de_dominio() {
         let plan = planificar_autonoma(
             IdEjecucion::nuevo(1),
             alcance(),
             &ConfigHerramientas::por_defecto(),
         )
         .unwrap();
-        let manuales: Vec<_> = plan
+        let con_nota: Vec<_> = plan
             .tareas
             .iter()
-            .filter(|t| t.capacidad == Capacidad::Manual)
-            .filter_map(|t| t.importacion.as_ref().map(|i| i.herramienta.clone()))
+            .filter(|t| t.nota.is_some())
+            .filter_map(|t| t.importacion.as_ref().map(|i| i.herramienta.as_str()))
             .collect();
-        assert!(manuales.contains(&"burp-community".to_string()));
-        assert!(manuales.contains(&"wappalyzer".to_string()));
-        assert!(manuales.contains(&"burp-repeater".to_string()));
-        assert!(
-            plan.tareas
-                .iter()
-                .any(|t| t.capacidad == Capacidad::Exportacion)
-        );
+        assert_eq!(con_nota, vec!["whois-rdap", "subfinder"]);
     }
 
     #[test]
@@ -416,34 +372,5 @@ mod pruebas {
             })
             .unwrap();
         assert!(nuclei.nota.as_deref().unwrap_or("").contains("exclusiones"));
-    }
-
-    #[test]
-    fn sqlmap_requiere_endpoints_parametrizados_en_alcance() {
-        let mut config = ConfigHerramientas::por_defecto();
-        let sqlmap = config.herramientas.entry("sqlmap".into()).or_default();
-        sqlmap.endpoints_autorizados = vec!["http://127.0.0.1:8080/x?id=1".into()];
-        sqlmap.habilitada = Some(true);
-        let plan = planificar_autonoma(IdEjecucion::nuevo(1), alcance(), &config).unwrap();
-        assert!(plan.tareas.iter().any(|t| {
-            t.importacion.as_ref().is_some_and(|i| {
-                i.herramienta == "sqlmap" && i.activo == "http://127.0.0.1:8080/x?id=1"
-            })
-        }));
-
-        let mut mala = config.clone();
-        mala.herramientas
-            .get_mut("sqlmap")
-            .unwrap()
-            .endpoints_autorizados = vec!["http://127.0.0.1:8080/x".into()];
-        assert!(planificar_autonoma(IdEjecucion::nuevo(1), alcance(), &mala).is_err());
-
-        let mut fuera = config;
-        fuera
-            .herramientas
-            .get_mut("sqlmap")
-            .unwrap()
-            .endpoints_autorizados = vec!["http://otro.test/x?id=1".into()];
-        assert!(planificar_autonoma(IdEjecucion::nuevo(1), alcance(), &fuera).is_err());
     }
 }

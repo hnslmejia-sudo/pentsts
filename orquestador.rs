@@ -17,7 +17,6 @@ use crate::alcance::AlcanceValidado;
 use crate::almacenamiento::{Almacenamiento, ErrorAlmacenamiento, RegistroEjecucion};
 use crate::catalogo;
 use crate::config_herramientas::{ConfigHerramientas, HerramientaResuelta, sustituir_argumentos};
-use crate::cvss;
 use crate::dominio::{
     Alcance, Capacidad, DetalleOperacion, EstadoOperacion, EstadoTarea, IdEjecucion, IdEvidencia,
     IdTarea, Informe, Plan, Rol, Tarea, UsoTokensInforme,
@@ -445,75 +444,6 @@ pub fn ejecutar_revision_autonoma(
                     }
                 }
             }
-            (Capacidad::Interno, "cvss") => {
-                let vector = resuelta.vector.clone().unwrap_or_default();
-                match cvss::puntuacion_base(&vector) {
-                    Ok(p) => {
-                        let activo = importacion.activo.clone();
-                        let resumen = format!(
-                            "CVSS v3.1 base {} (severidad {}). Vector: {}",
-                            p.puntuacion, p.severidad, vector
-                        );
-                        let bytes = serde_json::json!({
-                            "herramienta": "cvss",
-                            "observaciones": [{"activo": activo, "resumen": resumen}]
-                        })
-                        .to_string()
-                        .into_bytes();
-                        match agentes::recolectar(
-                            &tarea,
-                            &tarea.fuentes_permitidas[0],
-                            Cursor::new(bytes),
-                            IdEvidencia::nuevo(tarea.id.valor()),
-                            fecha,
-                            solicitud.max_muestra,
-                        ) {
-                            Ok(resumen) => {
-                                registro.evidencias.push(resumen.evidencia.clone());
-                                fuentes_importadas.push(resumen);
-                                let detalle = DetalleOperacion {
-                                    herramienta: clave.clone(),
-                                    argumentos: vec![format!("vector={vector}")],
-                                    inicio: ahora(),
-                                    fin: ahora(),
-                                    estado: Some(EstadoOperacion::Completada),
-                                    ..DetalleOperacion::default()
-                                };
-                                guardar_resultado(
-                                    almacenamiento,
-                                    &mut registro,
-                                    tarea.id,
-                                    EstadoTarea::Completada,
-                                    Some(detalle),
-                                    Some(IdEvidencia::nuevo(tarea.id.valor())),
-                                )?;
-                            }
-                            Err(error) => {
-                                let motivo = error.to_string();
-                                guardar_resultado(
-                                    almacenamiento,
-                                    &mut registro,
-                                    tarea.id,
-                                    EstadoTarea::Fallida { motivo },
-                                    None,
-                                    None,
-                                )?;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        let motivo = format!("Vector CVSS inválido: {error}");
-                        guardar_resultado(
-                            almacenamiento,
-                            &mut registro,
-                            tarea.id,
-                            EstadoTarea::Fallida { motivo },
-                            None,
-                            None,
-                        )?;
-                    }
-                }
-            }
             (Capacidad::Api, "whois-rdap") => {
                 let inicio = ahora();
                 let reloj = Reloj(Instant::now());
@@ -906,12 +836,9 @@ fn preparar_trabajo_cli(
         .port_or_known_default()
         .map(|p| p.to_string())
         .unwrap_or_default();
-    let usa_archivo = if resuelta.clave == "sqlmap" || resuelta.clave == "metasploit" {
-        false
-    } else {
-        definicion.usa_archivo_salida || resuelta.argumentos.iter().any(|a| a.contains("{salida}"))
-    };
-    let ruta_salida = if definicion.usa_archivo_salida || usa_archivo {
+    let usa_archivo =
+        definicion.usa_archivo_salida || resuelta.argumentos.iter().any(|a| a.contains("{salida}"));
+    let ruta_salida = if usa_archivo {
         let nombre = format!("tarea-{}.salida", tarea.id.valor());
         let ruta = almacenamiento
             .preparar_ruta_artefacto(id_ejecucion, &nombre)
@@ -920,22 +847,7 @@ fn preparar_trabajo_cli(
     } else {
         None
     };
-    let plantilla: Vec<String> = if resuelta.clave == "sqlmap" {
-        // SQLMap usa una plantilla fija definida en el código (solo detección).
-        catalogo::definicion("sqlmap")
-            .map(|d| {
-                d.argumentos_por_defecto
-                    .iter()
-                    .map(|s| (*s).to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else if resuelta.clave == "metasploit" {
-        let script = script_metasploit(&resuelta.modulos, activo, &puerto)?;
-        vec!["-q".into(), "-x".into(), script]
-    } else {
-        resuelta.argumentos.clone()
-    };
+    let plantilla: Vec<String> = resuelta.argumentos.clone();
     let recursos = crate::config_herramientas::directorio_herramientas_empaquetadas();
     let recursos_texto = recursos
         .as_ref()
@@ -976,9 +888,6 @@ fn preparar_trabajo_cli(
             argumentos.push("--exclude-length".into());
             argumentos.push(longitud.to_string());
         }
-    }
-    if resuelta.clave == "sqlmap" {
-        validar_sqlmap_seguro(&argumentos)?;
     }
     let argumentos_redactados = ejecutor::redactar_argumentos(&argumentos);
     Ok(Trabajo {
@@ -1023,62 +932,6 @@ fn longitud_respuesta_comodin(url: &url::Url, alcance: &AlcanceValidado) -> Opti
         return None;
     }
     Some(bytes.len())
-}
-
-fn script_metasploit(modulos: &[String], activo: &str, puerto: &str) -> Result<String, String> {
-    if modulos.is_empty() {
-        return Err("Sin módulos autorizados de Metasploit".into());
-    }
-    let mut comandos = Vec::new();
-    let host = activo
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or(activo)
-        .split(':')
-        .next()
-        .unwrap_or(activo);
-    for modulo in modulos {
-        if !catalogo::MODULOS_METASPLOIT_PERMITIDOS.contains(&modulo.as_str()) {
-            return Err(format!("Módulo de Metasploit no permitido: {modulo}"));
-        }
-        comandos.push(format!("use {modulo}"));
-        comandos.push(format!("set RHOSTS {host}"));
-        if !puerto.is_empty() {
-            comandos.push(format!("set RPORT {puerto}"));
-        }
-        comandos.push("run".into());
-    }
-    comandos.push("exit".into());
-    Ok(comandos.join("; "))
-}
-
-fn validar_sqlmap_seguro(argumentos: &[String]) -> Result<(), String> {
-    const PROHIBIDOS: &[&str] = &[
-        "--os-pwn",
-        "--os-shell",
-        "--os-cmd",
-        "--file-read",
-        "--file-write",
-        "--file-dest",
-        "--sql-shell",
-        "--dump",
-        "--dump-all",
-        "--sql-file",
-        "--wizard",
-        "--passwords",
-        "--privileges",
-        "--reg-read",
-        "--reg-add",
-    ];
-    for arg in argumentos {
-        let bajo = arg.to_ascii_lowercase();
-        if PROHIBIDOS.iter().any(|p| bajo.starts_with(p)) {
-            return Err(format!("Argumento de SQLMap no permitido: {arg}"));
-        }
-    }
-    Ok(())
 }
 
 fn ejecutar_trabajo(trabajo: Trabajo, pausa: Duration) -> ResultadoTrabajo {
