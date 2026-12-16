@@ -160,7 +160,6 @@ pub struct Analisis {
 pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, ErrorAgente> {
     comprobar_rol(tarea, Rol::Analisis)?;
     let mut registrados = BTreeSet::new();
-    let mut cubiertas = BTreeSet::new();
     let mut hipotesis = Vec::new();
     let mut limitaciones = Vec::new();
 
@@ -170,7 +169,6 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
         if !registrados.insert(evidencia.id) {
             return Err(ErrorAgente::EvidenciaDuplicada(evidencia.id));
         }
-        cubiertas.insert(evidencia.tarea_origen);
         if fuente.observaciones_unicas == 0 {
             continue;
         }
@@ -210,11 +208,6 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
                 ),
                 severidad: severidad_observacion(&evidencia.fuente, &evidencia.observacion),
             });
-        }
-    }
-    for id in &tarea.dependencias {
-        if !cubiertas.contains(id) {
-            limitaciones.push(format!("La {id} no aportó un resumen de importación."));
         }
     }
     Ok(Analisis {

@@ -6,8 +6,8 @@ use std::fmt;
 use crate::agentes::Revision;
 use crate::almacenamiento::RegistroEjecucion;
 use crate::dominio::{
-    Capacidad, EstadoTarea, Evidencia, Hallazgo, IdEvidencia, IdTarea, Informe, ResultadoTarea,
-    Rol, Validacion,
+    Capacidad, EstadoOperacion, EstadoTarea, Evidencia, Hallazgo, IdEvidencia, IdTarea, Informe,
+    ResultadoTarea, Rol, Validacion,
 };
 
 /// Componente identificado por el analista a partir del contexto de despliegue.
@@ -147,8 +147,9 @@ pub fn generar_informe(
     let mut completadas = 0;
     let mut total_automaticas = 0;
     for tarea in &registro.plan.tareas {
-        let automatica = !(registro.plan.autonomo
-            && matches!(tarea.capacidad, Capacidad::Manual | Capacidad::Exportacion));
+        let automatica = tarea.rol == Rol::Recoleccion
+            && !(registro.plan.autonomo
+                && matches!(tarea.capacidad, Capacidad::Manual | Capacidad::Exportacion));
         if automatica {
             total_automaticas += 1;
         }
@@ -183,8 +184,18 @@ pub fn generar_informe(
                     completadas += 1;
                 }
             }
-            estado if automatica => {
-                limitaciones.push(format!("{} quedó {}.", tarea.id, estado_en_texto(estado)));
+            EstadoTarea::Fallida { motivo } if automatica => {
+                let herramienta = tarea
+                    .importacion
+                    .as_ref()
+                    .map(|i| i.herramienta.as_str())
+                    .unwrap_or("tarea");
+                limitaciones.push(format!(
+                    "{} ({}): {}",
+                    tarea.id,
+                    herramienta,
+                    motivo.trim_end_matches('.')
+                ));
             }
             _ => {}
         }
@@ -229,7 +240,7 @@ pub fn generar_informe(
     let mut motivos = Vec::new();
     if completadas != total_automaticas {
         motivos.push(format!(
-            "Se completaron {completadas} de {total_automaticas} tareas automatizables"
+            "Se completaron {completadas} de {total_automaticas} comprobaciones automatizables"
         ));
     }
     if rol_revision != Some(Rol::Sintesis) {
@@ -241,11 +252,6 @@ pub fn generar_informe(
     let mut limitaciones_vistas = HashSet::new();
     limitaciones.retain(|item| limitaciones_vistas.insert(item.clone()));
     let alcance_real = describir_alcance_real(&registro.plan.alcance, &resultados, &hallazgos);
-    let activos_descubiertos = limitaciones
-        .iter()
-        .filter_map(|l| l.strip_prefix("Activo descubierto: "))
-        .map(str::to_owned)
-        .collect();
     Ok(Informe {
         observaciones: registro
             .evidencias
@@ -255,7 +261,7 @@ pub fn generar_informe(
         resumen_ia: None,
         uso_ia: None,
         alcance_real,
-        activos_descubiertos,
+        activos_descubiertos: Vec::new(),
         id_ejecucion: registro.plan.id_ejecucion,
         fecha: fecha.to_owned(),
         alcance: registro.plan.alcance.clone(),
@@ -268,25 +274,71 @@ pub fn generar_informe(
     })
 }
 
+fn es_comprobacion(resultado: &ResultadoTarea) -> bool {
+    resultado.capacidad != Capacidad::Interno || resultado.operacion.is_some()
+}
+
 fn describir_alcance_real(
     alcance: &crate::dominio::Alcance,
     resultados: &[ResultadoTarea],
     hallazgos: &[Hallazgo],
 ) -> String {
-    let total = resultados.len();
-    let completadas = resultados
+    let checks: Vec<&ResultadoTarea> = resultados.iter().filter(|r| es_comprobacion(r)).collect();
+    let total = checks.len();
+    let con_resultados = checks
         .iter()
-        .filter(|r| r.estado == EstadoTarea::Completada)
+        .filter(|r| r.estado == EstadoTarea::Completada && !r.evidencias.is_empty())
         .count();
-    let omitidas = resultados
+    let sin_resultados = checks
         .iter()
-        .filter(|r| matches!(r.estado, EstadoTarea::Omitida { .. }))
+        .filter(|r| r.estado == EstadoTarea::Completada && r.evidencias.is_empty())
         .count();
-    let fallidas = resultados
+    let fallidas = checks
         .iter()
         .filter(|r| matches!(r.estado, EstadoTarea::Fallida { .. }))
         .count();
-    let pendientes = resultados
+    let manuales = checks
+        .iter()
+        .filter(|r| {
+            matches!(r.estado, EstadoTarea::Omitida { .. })
+                && (r.capacidad == Capacidad::Manual
+                    || r.operacion.as_ref().and_then(|o| o.estado) == Some(EstadoOperacion::Manual))
+        })
+        .count();
+    let exportacion = checks
+        .iter()
+        .filter(|r| {
+            matches!(r.estado, EstadoTarea::Omitida { .. })
+                && (r.capacidad == Capacidad::Exportacion
+                    || r.operacion.as_ref().and_then(|o| o.estado)
+                        == Some(EstadoOperacion::Exportacion))
+        })
+        .count();
+    let mut omitidas_total = 0usize;
+    let mut ausentes = 0usize;
+    let mut deshabilitadas = 0usize;
+    for r in checks.iter().filter(|r| {
+        matches!(r.estado, EstadoTarea::Omitida { .. })
+            && r.capacidad != Capacidad::Manual
+            && r.capacidad != Capacidad::Exportacion
+            && r.operacion.as_ref().and_then(|o| o.estado) != Some(EstadoOperacion::Manual)
+            && r.operacion.as_ref().and_then(|o| o.estado) != Some(EstadoOperacion::Exportacion)
+    }) {
+        omitidas_total += 1;
+        let op = r.operacion.as_ref();
+        let motivo = op.and_then(|o| o.motivo.as_deref()).unwrap_or("");
+        if op.and_then(|o| o.estado) == Some(EstadoOperacion::Ausente)
+            || motivo.contains("Herramienta ausente")
+        {
+            ausentes += 1;
+        } else if motivo.to_lowercase().contains("deshabilitada") {
+            deshabilitadas += 1;
+        }
+    }
+    let otras_omitidas = omitidas_total
+        .saturating_sub(ausentes)
+        .saturating_sub(deshabilitadas);
+    let pendientes = checks
         .iter()
         .filter(|r| matches!(r.estado, EstadoTarea::Pendiente | EstadoTarea::EnCurso))
         .count();
@@ -300,10 +352,12 @@ fn describir_alcance_real(
         .count();
     format!(
         "Objetivo {}: dominios autorizados [{}], rutas [{}], exclusiones [{}]. \
-         Se planificaron {} tareas: {} completadas, {} fallidas, {} omitidas y {} pendientes. \
+         Comprobaciones planificadas: {} — {} con resultados, {} ejecutadas sin hallazgos, \
+         {} fallidas, {} omitidas ({} herramientas ausentes, {} deshabilitadas, \
+         {} por alcance/configuración), {} manuales, {} destinos de exportación, {} pendientes. \
          Hallazgos: {} confirmados y {} pendientes de validación. \
          Las comprobaciones solo cubren las operaciones ejecutadas; las herramientas manuales, \
-         ausentes o omitidas no forman parte de la cobertura efectiva.",
+         ausentes o no ejecutadas no forman parte de la cobertura efectiva.",
         alcance.objetivo,
         alcance.dominios.join(", "),
         alcance.rutas.join(", "),
@@ -313,9 +367,15 @@ fn describir_alcance_real(
             alcance.exclusiones.join(", ")
         },
         total,
-        completadas,
+        con_resultados,
+        sin_resultados,
         fallidas,
-        omitidas,
+        omitidas_total,
+        ausentes,
+        deshabilitadas,
+        otras_omitidas,
+        manuales,
+        exportacion,
         pendientes,
         confirmados,
         pendientes_hallazgo
@@ -411,42 +471,138 @@ pub fn presentar_informe(informe: &Informe) -> String {
         format!("Alcance real: {}", linea(&informe.alcance_real)),
         "\nCobertura".into(),
     ];
+
+    let mut con_resultados = Vec::new();
+    let mut sin_hallazgos = Vec::new();
+    let mut fallidas = Vec::new();
+    let mut ausentes = Vec::new();
+    let mut deshabilitadas = Vec::new();
+    let mut omitidas_otras = Vec::new();
+    let mut manuales = Vec::new();
+    let mut exportacion = Vec::new();
+    let mut pendientes = Vec::new();
+    let mut agentes_total = 0usize;
+    let mut agentes_completadas = 0usize;
+    let mut agentes_fallidas = Vec::new();
+
     for resultado in &informe.resultados {
-        let mut detalle = format!(
-            "- {} [{}]: {}. Evidencia: {}.",
-            resultado.tarea,
-            resultado.capacidad,
-            estado_en_texto(&resultado.estado),
-            referencias(&resultado.evidencias)
-        );
-        if let Some(op) = &resultado.operacion {
-            detalle.push_str(&format!(
-                " Operación {}: {} (herramienta {}, versión {}, duración {} ms, código de salida {}).",
-                op.herramienta,
-                op.estado.map(|e| e.to_string()).unwrap_or_else(|| "sin estado".into()),
-                op.herramienta,
-                op.version.as_deref().unwrap_or("desconocida"),
-                op.duracion_ms,
-                op.codigo_salida.map(|c| c.to_string()).unwrap_or_else(|| "ninguno".into())
-            ));
-            if !op.argumentos.is_empty() {
-                detalle.push_str(&format!(
-                    " Argumentos: {}.",
-                    linea(&op.argumentos.join(" "))
+        if !es_comprobacion(resultado) {
+            agentes_total += 1;
+            if resultado.estado == EstadoTarea::Completada {
+                agentes_completadas += 1;
+            } else if let EstadoTarea::Fallida { motivo } = &resultado.estado {
+                agentes_fallidas.push(format!(
+                    "- {}: fallida — {}",
+                    resultado.tarea,
+                    motivo_limpio(motivo)
                 ));
             }
-            if let Some(motivo) = &op.motivo {
-                detalle.push_str(&format!(" Motivo: {}.", linea(motivo)));
+            continue;
+        }
+        let op = resultado.operacion.as_ref();
+        let herramienta = op
+            .map(|o| o.herramienta.clone())
+            .unwrap_or_else(|| resultado.tarea.to_string());
+        let version = op
+            .and_then(|o| o.version.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                let corta: String = v.chars().take(70).collect();
+                format!(" · versión {corta}")
+            })
+            .unwrap_or_default();
+        let duracion = op
+            .map(|o| duracion_texto(o.duracion_ms))
+            .unwrap_or_default();
+        let sufijo = if duracion.is_empty() {
+            format!("{version}")
+        } else {
+            format!("{version} · {duracion}")
+        };
+        match &resultado.estado {
+            EstadoTarea::Completada if !resultado.evidencias.is_empty() => {
+                con_resultados.push(format!(
+                    "- {herramienta}: ejecutada con resultados{sufijo} · evidencia: {}",
+                    referencias(&resultado.evidencias)
+                ));
             }
-            if let Some(stdout) = &op.stdout {
-                detalle.push_str(&format!(" stdout: {stdout} ({} bytes).", op.stdout_bytes));
+            EstadoTarea::Completada => {
+                sin_hallazgos.push(format!("- {herramienta}: ejecutada sin hallazgos{sufijo}"));
             }
-            if let Some(stderr) = &op.stderr {
-                detalle.push_str(&format!(" stderr: {stderr} ({} bytes).", op.stderr_bytes));
+            EstadoTarea::Fallida { motivo } => {
+                fallidas.push(format!(
+                    "- {herramienta}: FALLIDA — {}{sufijo}",
+                    motivo_limpio(motivo)
+                ));
+            }
+            EstadoTarea::Omitida { motivo } => {
+                let razon = op
+                    .and_then(|o| o.motivo.clone())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| motivo.clone());
+                let estado_op = op.and_then(|o| o.estado);
+                if resultado.capacidad == Capacidad::Manual
+                    || estado_op == Some(EstadoOperacion::Manual)
+                {
+                    manuales.push(format!(
+                        "- {herramienta}: intervención manual — {}",
+                        motivo_limpio(&razon)
+                    ));
+                } else if resultado.capacidad == Capacidad::Exportacion
+                    || estado_op == Some(EstadoOperacion::Exportacion)
+                {
+                    exportacion.push(format!(
+                        "- {herramienta}: destino de exportación (no es una comprobación)"
+                    ));
+                } else if estado_op == Some(EstadoOperacion::Ausente)
+                    || razon.to_lowercase().contains("herramienta ausente")
+                    || razon.contains("program not found")
+                {
+                    ausentes.push(format!(
+                        "- {herramienta}: herramienta ausente (no incluida en el paquete ni en PATH)"
+                    ));
+                } else if razon.to_lowercase().contains("deshabilitada") {
+                    deshabilitadas
+                        .push(format!("- {herramienta}: deshabilitada por configuración"));
+                } else {
+                    omitidas_otras.push(format!(
+                        "- {herramienta}: omitida — {}",
+                        motivo_limpio(&razon)
+                    ));
+                }
+            }
+            EstadoTarea::Pendiente | EstadoTarea::EnCurso => {
+                pendientes.push(format!("- {herramienta}: pendiente"));
             }
         }
-        lineas.push(detalle);
     }
+
+    agregar_grupo(&mut lineas, "Ejecutadas con resultados", &con_resultados);
+    agregar_grupo(&mut lineas, "Ejecutadas sin hallazgos", &sin_hallazgos);
+    agregar_grupo(&mut lineas, "Fallidas", &fallidas);
+    agregar_grupo(&mut lineas, "Omitidas: herramienta ausente", &ausentes);
+    agregar_grupo(
+        &mut lineas,
+        "Omitidas: deshabilitadas por configuración",
+        &deshabilitadas,
+    );
+    agregar_grupo(
+        &mut lineas,
+        "Omitidas por alcance/configuración",
+        &omitidas_otras,
+    );
+    agregar_grupo(&mut lineas, "Intervención manual", &manuales);
+    agregar_grupo(&mut lineas, "Destinos de exportación", &exportacion);
+    agregar_grupo(&mut lineas, "Pendientes", &pendientes);
+    if agentes_total > 0 {
+        lineas.push("\nAgentes internos".into());
+        lineas.push(format!(
+            "- Análisis, validación y síntesis: {agentes_completadas}/{agentes_total} completadas."
+        ));
+        lineas.extend(agentes_fallidas);
+    }
+
     if !informe.observaciones.is_empty() {
         lineas.push("\nEvidencias".into());
         lineas.extend(informe.observaciones.iter().map(|texto| linea(texto)));
@@ -458,9 +614,11 @@ pub fn presentar_informe(informe: &Informe) -> String {
     for hallazgo in &informe.hallazgos {
         let validacion = match &hallazgo.validacion {
             Validacion::Pendiente { dato_faltante } => {
-                format!("pendiente. {}", linea(dato_faltante))
+                format!("pendiente de validación ({})", motivo_limpio(dato_faltante))
             }
-            Validacion::Descartada { motivo } => format!("descartado. {}", linea(motivo)),
+            Validacion::Descartada { motivo } => {
+                format!("descartado ({})", motivo_limpio(motivo))
+            }
             Validacion::Confirmada { id_evidencia } => format!("confirmado por {id_evidencia}"),
         };
         lineas.push(format!(
@@ -470,7 +628,7 @@ pub fn presentar_informe(informe: &Informe) -> String {
             validacion,
             hallazgo.severidad,
             hallazgo.confianza,
-            linea(&hallazgo.impacto),
+            motivo_limpio(&hallazgo.impacto),
             referencias(&hallazgo.evidencias)
         ));
     }
@@ -498,7 +656,7 @@ pub fn presentar_informe(informe: &Informe) -> String {
         )
     }));
     if !informe.activos_descubiertos.is_empty() {
-        lineas.push("\nActivos descubiertos".into());
+        lineas.push("\nActivos descubiertos (inventario, no vulnerabilidades)".into());
         lineas.extend(
             informe
                 .activos_descubiertos
@@ -521,6 +679,26 @@ pub fn presentar_informe(informe: &Informe) -> String {
     lineas.join("\n")
 }
 
+fn agregar_grupo(lineas: &mut Vec<String>, titulo: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    lineas.push(format!("\n{titulo}"));
+    lineas.extend(items.iter().cloned());
+}
+
+fn duracion_texto(ms: u64) -> String {
+    if ms >= 1000 {
+        format!("{:.1} s", ms as f64 / 1000.0)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+fn motivo_limpio(texto: &str) -> String {
+    linea(texto).trim().trim_end_matches('.').trim().to_owned()
+}
+
 fn referencias(ids: &[IdEvidencia]) -> String {
     if ids.is_empty() {
         return "ninguna registrada".into();
@@ -529,16 +707,6 @@ fn referencias(ids: &[IdEvidencia]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn estado_en_texto(estado: &EstadoTarea) -> String {
-    match estado {
-        EstadoTarea::Pendiente => "pendiente".into(),
-        EstadoTarea::EnCurso => "en curso".into(),
-        EstadoTarea::Completada => "completada".into(),
-        EstadoTarea::Fallida { motivo } => format!("fallida. {}", linea(motivo)),
-        EstadoTarea::Omitida { motivo } => format!("omitida. {}", linea(motivo)),
-    }
 }
 
 fn linea(texto: &str) -> String {

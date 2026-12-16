@@ -392,6 +392,71 @@ mod pruebas_revision {
         assert!(String::from_utf8_lossy(&stdout).contains("status_code"));
         assert!(op.version.is_some());
         assert!(informe.parcial.is_some());
+        let texto = presentar_informe(&informe);
+        assert!(texto.contains("Ejecutadas con resultados"));
+        assert!(texto.contains("Omitidas: deshabilitadas por configuración"));
+        assert!(texto.contains("Agentes internos"));
+        assert!(!texto.contains("no aportó"));
+        assert!(
+            informe
+                .activos_descubiertos
+                .iter()
+                .any(|a| a.contains("127.0.0.1:9999"))
+        );
+        assert!(
+            !informe
+                .limitaciones
+                .iter()
+                .any(|l| l.starts_with("Activo descubierto"))
+        );
+    }
+
+    #[test]
+    fn salida_vacia_se_reporta_como_sin_hallazgos_no_como_fallo() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (prog, mut args) = script(dir.path(), "vacio.ps1", "param([string]$Url)\n");
+        #[cfg(unix)]
+        let (prog, mut args) = script(dir.path(), "vacio.sh", "exit 0\n");
+        args.push("{url}".into());
+        let mut config = config_solo(Some("httpx"));
+        let httpx = config.herramientas.get_mut("httpx").unwrap();
+        httpx.ruta = Some(prog);
+        httpx.argumentos = Some(args);
+        let almacen = Almacenamiento::en(dir.path().join("ejecuciones"));
+        let informe = revisar(
+            None,
+            Some(&config),
+            alcance("http://127.0.0.1:9999/".into()),
+            5,
+            &almacen,
+            None,
+        )
+        .unwrap();
+        let tarea = informe
+            .resultados
+            .iter()
+            .find(|r| {
+                r.operacion
+                    .as_ref()
+                    .is_some_and(|o| o.herramienta == "httpx")
+            })
+            .unwrap();
+        assert!(matches!(tarea.estado, EstadoTarea::Completada));
+        assert!(tarea.evidencias.is_empty());
+        assert_eq!(
+            tarea.operacion.as_ref().unwrap().estado,
+            Some(crate::dominio::EstadoOperacion::SalidaVacia)
+        );
+        let texto = presentar_informe(&informe);
+        assert!(texto.contains("Ejecutadas sin hallazgos"));
+        assert!(
+            !informe
+                .limitaciones
+                .iter()
+                .any(|l| l.contains("sin resultados"))
+        );
+        assert!(!texto.contains("no aportó"));
     }
 
     trait ContieneEvidencias {
@@ -508,12 +573,10 @@ mod pruebas_revision {
             tarea.operacion.as_ref().unwrap().estado,
             Some(crate::dominio::EstadoOperacion::Ausente)
         );
-        assert!(
-            informe
-                .limitaciones
-                .iter()
-                .any(|l| l.contains("Herramienta ausente"))
-        );
+        let texto = presentar_informe(&informe);
+        assert!(texto.contains("herramienta ausente"));
+        assert!(!texto.contains("no aportó"));
+        assert!(!texto.contains("no aportó un resumen"));
 
         #[cfg(windows)]
         let (prog, mut args) = script(dir.path(), "lento.ps1", "Start-Sleep -Seconds 20\n");

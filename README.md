@@ -208,7 +208,7 @@ Se reutilizan los parsers existentes para `whois-rdap`, `wappalyzer`, `whatweb`,
 
 - El objetivo, dominios, rutas y exclusiones se validan en la planificación y **antes de cada operación**.
 - Las redirecciones del HEAD interno no se siguen; si el destino queda fuera del alcance se registra como limitación. Las herramientas externas que no ofrecen controles suficientes para respetar exclusiones (katana, ZAP, Nikto, Nuclei, ffuf, Gobuster) se **omiten** cuando el alcance tiene exclusiones.
-- Los activos descubiertos por las herramientas se registran en `activos_descubiertos` y en limitaciones. No se programan comprobaciones automáticas adicionales sobre ellos; si están fuera de alcance se indica expresamente.
+- Los activos descubiertos por las herramientas se registran en la sección `activos_descubiertos` (inventario) y no se mezclan con las limitaciones. No se programan comprobaciones automáticas adicionales sobre ellos; si están fuera de alcance se indica expresamente.
 - Los procesos se ejecutan con `programa` y lista de argumentos separados, sin shell. Se controlan stdout y stderr simultáneamente con lectores que drenan más allá del límite guardado para evitar bloqueos.
 - Al vencer el timeout o al recibir Ctrl+C se termina el árbol de procesos (`taskkill /T /F` en Windows; grupo de procesos en Unix) y se registra el estado correspondiente.
 - Los límites conservadores por defecto son concurrencia 1 (máximo 4 configurable) y pausa de 250 ms entre operaciones. Ajusta la concurrencia y los argumentos con cuidado según la autorización recibida.
@@ -221,11 +221,11 @@ Por operación se conserva: herramienta, versión detectada, argumentos redactad
 
 El informe muestra:
 
-- **Cobertura prevista/ejecutada/fallida/omitida/pendiente** por tarea y capacidad, con el motivo.
-- **Alcance real**: número de tareas planificadas y completadas, exclusiones y advertencia de que las operaciones manuales, ausentes u omitidas no forman parte de la cobertura efectiva.
+- **Cobertura agrupada**: ejecutadas con resultados, ejecutadas sin hallazgos, fallidas, omitidas por herramienta ausente, deshabilitadas por configuración, omitidas por alcance/configuración, intervención manual, destinos de exportación y pendientes. Una ejecución sin salida se reporta como “ejecutada sin hallazgos”, no como fallo ni como evidencia faltante.
+- **Alcance real**: resumen con el número de comprobaciones planificadas, con resultados, sin hallazgos, fallidas, omitidas por categoría, manuales, destinos de exportación y hallazgos confirmados/pendientes.
 - **Hallazgos** con severidad, confianza, estado de validación, impacto y evidencias; los resultados de escáneres sin decisión del analista quedan pendientes.
-- **Limitaciones**, activos descubiertos, evaluación del servidor y correcciones priorizadas.
-- **Estado completo o parcial**: las tareas manuales y los destinos de exportación no cuentan como cobertura automatizable; cualquier tarea automatizable fallida, ausente u omitida hace que el informe sea parcial.
+- **Limitaciones reales** separadas del inventario de **activos descubiertos**, evaluación del servidor y correcciones priorizadas.
+- **Estado completo o parcial**: las comprobaciones manuales y los destinos de exportación no cuentan como cobertura automatizable; cualquier comprobación automatizable fallida, ausente o deshabilitada hace que el informe sea parcial. Las tareas internas de análisis, validación y síntesis se resumen aparte como agentes internos.
 
 ### OpenCode
 

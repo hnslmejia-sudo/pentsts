@@ -213,13 +213,62 @@ pub fn detectar_version(
     )?;
     let texto_out = String::from_utf8_lossy(&salida.stdout);
     let texto_err = String::from_utf8_lossy(&salida.stderr);
-    let linea = texto_out
-        .lines()
-        .chain(texto_err.lines())
+    Ok(elegir_linea_version(
+        texto_out.lines().chain(texto_err.lines()),
+    ))
+}
+
+fn tiene_digito(texto: &str) -> bool {
+    texto.chars().any(|c| c.is_ascii_digit())
+}
+
+fn elegir_linea_version<'a>(lineas: impl Iterator<Item = &'a str>) -> Option<String> {
+    let candidatas: Vec<&str> = lineas
         .map(str::trim)
-        .find(|linea| !linea.is_empty())
-        .map(|l| l.chars().take(120).collect());
-    Ok(linea)
+        .filter(|linea| !linea.is_empty())
+        .collect();
+    let con_version = candidatas.iter().find(|linea| {
+        let baja = linea.to_ascii_lowercase();
+        (baja.contains("version") || baja.contains("versi")) && tiene_digito(linea)
+    });
+    let con_ternario = candidatas
+        .iter()
+        .find(|linea| tiene_digito(linea) && linea.contains('.'));
+    // Evita devolver arte ASCII como "__ __" cuando existe una línea con versión.
+    let con_digito = candidatas.iter().find(|linea| tiene_digito(linea));
+    let elegida = con_version
+        .or(con_ternario)
+        .or(con_digito)
+        .or_else(|| candidatas.first())?;
+    if let Some(token) = extraer_token_version(elegida) {
+        return Some(token);
+    }
+    Some(
+        elegida
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect(),
+    )
+}
+
+fn extraer_token_version(linea: &str) -> Option<String> {
+    for token in linea.split_whitespace() {
+        let limpio =
+            token.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+        if !tiene_digito(limpio) || !limpio.contains('.') {
+            continue;
+        }
+        let sin_prefijo = limpio.trim_start_matches(['v', 'V']);
+        let version: String = sin_prefijo
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if version.contains('.') && version.chars().any(|c| c.is_ascii_digit()) {
+            return Some(version.trim_end_matches('.').to_owned());
+        }
+    }
+    None
 }
 
 /// Extrae la primera terna numérica de una cadena de versión.
@@ -254,22 +303,30 @@ pub fn version_compatible(informada: &str, minima: &str) -> bool {
 }
 
 fn es_clave_sensible(clave: &str) -> bool {
-    let clave = clave.to_ascii_lowercase();
-    [
+    let tokens: Vec<String> = clave
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect();
+    const SENSIBLES: &[&str] = &[
         "password",
         "passwd",
         "pass",
         "token",
         "secret",
-        "api-key",
         "apikey",
-        "api_key",
         "authorization",
         "cookie",
         "session",
-    ]
-    .iter()
-    .any(|s| clave.contains(s))
+        "credential",
+    ];
+    tokens
+        .iter()
+        .any(|token| SENSIBLES.contains(&token.as_str()))
+        || tokens
+            .windows(2)
+            .any(|par| par[0] == "api" && par[1] == "key")
 }
 
 fn redactar_valor(texto: &str) -> String {
@@ -430,11 +487,35 @@ mod pruebas {
             "--password".to_string(),
             "secreto".to_string(),
             "https://host/x?api_key=123&ok=1".to_string(),
+            "enum".to_string(),
+            "-passive".to_string(),
+            "-d".to_string(),
+            "ejemplo.test".to_string(),
         ];
         let r = redactar_argumentos(&args);
         assert_eq!(r[0], "--token=***");
         assert_eq!(r[2], "***");
         assert_eq!(r[3], "https://host/x?api_key=***&ok=1");
+        assert_eq!(r[5], "-passive");
+        assert_eq!(r[6], "-d");
+        assert_eq!(r[7], "ejemplo.test");
+
+        let banner =
+            "__    __  __       _  __\n  / / / / / /_  __/ /_/ /_\n httpx version 1.13.1\n";
+        assert_eq!(
+            elegir_linea_version(banner.lines()).as_deref(),
+            Some("1.13.1")
+        );
+        let banner_katana = "   __        __\n  / /_____ _/ /____ ____  ___ _\n katana 1.9.0\n";
+        assert_eq!(
+            elegir_linea_version(banner_katana.lines()).as_deref(),
+            Some("1.9.0")
+        );
+        let ansi = "\u{1b}[34mINF\u{1b}[0m] Nuclei Engine Version: v3.11.1\n";
+        assert_eq!(
+            elegir_linea_version(ansi.lines()).as_deref(),
+            Some("3.11.1")
+        );
         assert_eq!(parsear_version("httpx version 1.6.9"), Some((1, 6, 9)));
         assert!(version_compatible("1.6.9", "1.0.0"));
         assert!(!version_compatible("0.9.0", "1.0.0"));

@@ -282,7 +282,6 @@ pub fn ejecutar_revision_autonoma(
     let id_ejecucion = plan.id_ejecucion;
 
     let mut fuentes_importadas = Vec::new();
-    let mut limitaciones_extra: Vec<String> = Vec::new();
     let mut cola_cli: Vec<Trabajo> = Vec::new();
 
     // 1. Clasificar tareas: omitidas por nota, internas/API o trabajos CLI.
@@ -370,7 +369,6 @@ pub fn ejecutar_revision_autonoma(
                         Some(detalle),
                         None,
                     )?;
-                    limitaciones_extra.push(format!("{} quedó cancelada.", tarea.id));
                     continue;
                 }
                 match crate::herramientas::consultar_head(&importacion.activo, &validado) {
@@ -427,7 +425,6 @@ pub fn ejecutar_revision_autonoma(
                     }
                     Err(error) => {
                         let motivo = format!("Falló la comprobación HEAD: {error}");
-                        limitaciones_extra.push(format!("{}: {motivo}", tarea.id));
                         let detalle = DetalleOperacion {
                             herramienta: clave.clone(),
                             inicio,
@@ -590,7 +587,6 @@ pub fn ejecutar_revision_autonoma(
                     }
                     Err(error) => {
                         let motivo = format!("Consulta RDAP fallida: {error}");
-                        limitaciones_extra.push(format!("{}: {motivo}", tarea.id));
                         let detalle = DetalleOperacion {
                             herramienta: clave.clone(),
                             inicio,
@@ -634,7 +630,6 @@ pub fn ejecutar_revision_autonoma(
                         cola_cli.push(trabajo);
                     }
                     Err(motivo) => {
-                        limitaciones_extra.push(format!("{}: {motivo}", tarea.id));
                         let detalle = DetalleOperacion {
                             herramienta: clave.clone(),
                             estado: Some(EstadoOperacion::Omitida),
@@ -704,7 +699,6 @@ pub fn ejecutar_revision_autonoma(
                     fecha,
                     solicitud.max_muestra,
                     &mut fuentes_importadas,
-                    &mut limitaciones_extra,
                 )?;
             }
             Ok(())
@@ -718,59 +712,39 @@ pub fn ejecutar_revision_autonoma(
             .map(|analisis| (None, analisis))
             .map_err(|causa| causa.to_string())
     })?;
-    let mut pendientes = limitaciones_extra;
-    pendientes.extend(ids_de_tareas_sin_evidencia(
-        &registro.plan,
-        &registro.evidencias,
-        "no aportó evidencia",
-    ));
     let revision = cerrar_analisis(
         almacenamiento,
         &mut registro,
         etapas,
         analisis,
         Vec::new(),
-        pendientes,
+        Vec::new(),
     )?;
 
     let mut informe = evaluacion::generar_informe(&registro, revision.as_ref(), &[], fecha)
         .map_err(ErrorOrquestacion::Evaluacion)?;
 
-    // 4. Activos descubiertos: se registran para revisión de alcance; no se
-    // programan comprobaciones automáticas sobre ellos.
-    let mut ya_registrados: HashSet<String> =
-        informe.activos_descubiertos.iter().cloned().collect();
+    // 4. Activos descubiertos: inventario separado de limitaciones. No se
+    // programan comprobaciones automáticas adicionales sobre ellos.
+    let mut vistos = HashSet::new();
     for fuente in &fuentes_importadas {
         for activo in &fuente.descubiertos {
-            let permitido = validado.activo_descubierto_permitido(activo);
-            let marca = if permitido {
-                format!(
-                    "Activo descubierto: {activo} (dentro del alcance; no se programan comprobaciones adicionales)"
-                )
-            } else {
-                format!(
-                    "Activo descubierto: {activo} (fuera del alcance; no se programan comprobaciones)"
-                )
-            };
-            if ya_registrados.insert(activo.clone()) && !informe.limitaciones.contains(&marca) {
-                informe.limitaciones.push(marca);
+            if !vistos.insert(activo.clone()) {
+                continue;
             }
+            let permitido = validado.activo_descubierto_permitido(activo);
+            informe.activos_descubiertos.push(if permitido {
+                format!("{activo} (dentro del alcance; sin comprobaciones adicionales)")
+            } else {
+                format!("{activo} (fuera del alcance; no se revisa)")
+            });
             if !permitido {
-                let aviso = format!(
+                informe.limitaciones.push(format!(
                     "Activo descubierto fuera de alcance: {activo}. No se programan comprobaciones."
-                );
-                if !informe.limitaciones.contains(&aviso) {
-                    informe.limitaciones.push(aviso);
-                }
+                ));
             }
         }
     }
-    informe.activos_descubiertos = informe
-        .limitaciones
-        .iter()
-        .filter_map(|l| l.strip_prefix("Activo descubierto: "))
-        .map(str::to_owned)
-        .collect();
 
     aplicar_resumen_ia(&mut informe, solicitud.modelo, &registro.evidencias);
     registro.informe = Some(informe.clone());
@@ -1118,7 +1092,6 @@ fn aplicar_resultado_cli(
     fecha: &str,
     max_muestra: usize,
     fuentes_importadas: &mut Vec<crate::herramientas::ResumenFuente>,
-    limitaciones_extra: &mut Vec<String>,
 ) -> Result<(), ErrorOrquestacion> {
     let tarea = plan
         .tareas
@@ -1134,9 +1107,6 @@ fn aplicar_resultado_cli(
             .motivo
             .clone()
             .unwrap_or_else(|| resultado.estado.to_string());
-        let (riesgo, estado_motivo) = ("", motivo.clone());
-        let _ = riesgo;
-        limitaciones_extra.push(format!("{}: {estado_motivo}", tarea.id));
         let detalle = detalle_desde_resultado(almacenamiento, plan.id_ejecucion, resultado)?;
         let estado_tarea = if matches!(resultado.estado, EstadoOperacion::Cancelada) {
             EstadoTarea::Fallida { motivo }
@@ -1162,7 +1132,6 @@ fn aplicar_resultado_cli(
             .motivo
             .clone()
             .unwrap_or_else(|| resultado.estado.to_string());
-        limitaciones_extra.push(format!("{}: {motivo}", tarea.id));
         return guardar_resultado(
             almacenamiento,
             registro,
@@ -1173,10 +1142,6 @@ fn aplicar_resultado_cli(
         );
     }
     if resultado.estado == EstadoOperacion::SalidaVacia {
-        limitaciones_extra.push(format!(
-            "{}: la herramienta terminó sin resultados.",
-            tarea.id
-        ));
         return guardar_resultado(
             almacenamiento,
             registro,
@@ -1215,21 +1180,6 @@ fn aplicar_resultado_cli(
         max_muestra,
     ) {
         Ok(resumen) => {
-            for activo in &resumen.descubiertos {
-                let permitido = validado.activo_descubierto_permitido(activo);
-                let texto = if permitido {
-                    format!(
-                        "Activo descubierto: {activo} (dentro del alcance; no se programan comprobaciones adicionales)"
-                    )
-                } else {
-                    format!(
-                        "Activo descubierto: {activo} (fuera del alcance; no se programan comprobaciones)"
-                    )
-                };
-                if !limitaciones_extra.contains(&texto) {
-                    limitaciones_extra.push(texto);
-                }
-            }
             registro.evidencias.push(resumen.evidencia.clone());
             fuentes_importadas.push(resumen);
             detalle.estado = Some(EstadoOperacion::Completada);
@@ -1246,7 +1196,6 @@ fn aplicar_resultado_cli(
         }
         Err(error) => {
             let motivo = format!("No se pudo interpretar la salida: {error}");
-            limitaciones_extra.push(format!("{}: {motivo}", tarea.id));
             guardar_resultado(
                 almacenamiento,
                 registro,
@@ -1340,19 +1289,6 @@ fn guardar_resultado(
     almacenamiento
         .guardar_avance(registro)
         .map_err(ErrorOrquestacion::Almacenamiento)
-}
-
-fn ids_de_tareas_sin_evidencia(
-    plan: &Plan,
-    evidencias: &[crate::dominio::Evidencia],
-    texto: &str,
-) -> Vec<String> {
-    let con_evidencia: HashSet<_> = evidencias.iter().map(|e| e.tarea_origen).collect();
-    plan.tareas
-        .iter()
-        .filter(|t| t.rol == Rol::Recoleccion && !con_evidencia.contains(&t.id))
-        .map(|t| format!("La {} {texto}.", t.id))
-        .collect()
 }
 
 fn cerrar_analisis(
