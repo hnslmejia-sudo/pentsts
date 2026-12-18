@@ -373,3 +373,33 @@ fn persistir_configuracion(temporal: NamedTempFile, ruta: &Path) -> Result<(), E
         .map_err(|error| ErrorConfig::EscribirConfig(error.error))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn guardar_objetivo_conserva_la_url_exacta_incluida_la_barra_final() {
+        let directorio = tempfile::tempdir().unwrap();
+        let ruta = directorio.path().join("config.toml");
+        let configuracion = guardar_objetivo_en(&ruta, "https://api.ejemplo.test/api/v2/").unwrap();
+        let alcance = configuracion.alcance.as_ref().unwrap();
+        assert_eq!(alcance.objetivo, "https://api.ejemplo.test/api/v2/");
+        assert_eq!(alcance.dominios, vec!["api.ejemplo.test".to_owned()]);
+        assert_eq!(alcance.rutas, vec!["/".to_owned()]);
+        let recargada = cargar_configuracion_desde(&ruta).unwrap();
+        assert_eq!(
+            recargada.alcance.unwrap().objetivo,
+            "https://api.ejemplo.test/api/v2/"
+        );
+    }
+
+    #[test]
+    fn guardar_objetivo_rechaza_esquema_no_http_y_credenciales_en_url() {
+        let directorio = tempfile::tempdir().unwrap();
+        let ruta = directorio.path().join("config.toml");
+        assert!(guardar_objetivo_en(&ruta, "ftp://api.ejemplo.test/").is_err());
+        assert!(guardar_objetivo_en(&ruta, "http://usuario:clave@api.ejemplo.test/").is_err());
+        assert!(!ruta.exists());
+    }
+}

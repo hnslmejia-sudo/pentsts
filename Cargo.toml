@@ -1,6 +1,6 @@
 [package]
 name = "pentsts"
-version = "0.9.3"
+version = "0.9.4"
 edition = "2024"
 rust-version = "1.89"
 description = "CLI para evaluar la seguridad web a partir de evidencias"
