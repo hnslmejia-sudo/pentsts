@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "Subfinder (ProjectDiscovery) para enumeración pasiva de subdominios del dominio objetivo.",
     formato: Formato::DominiosPorLinea,
+    habilitada_por_defecto: true,
     respeta_exclusiones: true,
     requiere_url: false,
     agrupa_rutas: false,

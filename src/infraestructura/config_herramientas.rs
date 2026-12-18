@@ -20,7 +20,16 @@ pub fn timeout_por_defecto(clave: &str) -> u64 {
     match clave {
         "nuclei" | "ffuf" | "gobuster" => 300,
         "subfinder" | "naabu" => 120,
+        "zap" => 600,
         _ => TIMEOUT_DEFECTO_SEGUNDOS,
+    }
+}
+
+/// Argumentos usados para consultar la versión de la herramienta.
+pub fn argumentos_version_por_defecto(clave: &str) -> &'static [&'static str] {
+    match clave {
+        "zap" => &["-version"],
+        _ => &["--version"],
     }
 }
 
@@ -42,6 +51,54 @@ impl Default for AjustesGenerales {
     }
 }
 
+/// Autenticación opcional para ZAP. Los valores sensibles nunca se escriben en
+/// el TOML ni en el plan guardado: solo se indican los nombres de las variables
+/// de entorno que contienen usuario y contraseña.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConfigAutenticacionZap {
+    /// `form`, `json` o `http`.
+    pub tipo: String,
+    pub login_page_url: Option<String>,
+    pub login_request_url: Option<String>,
+    /// Cuerpo de login. Puede usar `{usuario}` y `{password}` como marcadores.
+    pub cuerpo_login: Option<String>,
+    pub hostname: Option<String>,
+    pub port: Option<u16>,
+    pub realm: Option<String>,
+    /// Nombre de la variable de entorno que contiene el usuario.
+    pub usuario_env: String,
+    /// Nombre de la variable de entorno que contiene la contraseña.
+    pub password_env: String,
+    pub regex_conectado: Option<String>,
+    pub regex_desconectado: Option<String>,
+}
+
+/// Importación de una definición OpenAPI mediante el job `openapi` de ZAP.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConfigOpenApiZap {
+    /// Archivo local con la definición. Alternativo a `url`.
+    pub archivo: Option<String>,
+    /// URL de la definición; Rust la descarga y ZAP usa `apiFile`.
+    pub url: Option<String>,
+    pub target_url: Option<String>,
+    pub max_mensajes: Option<u32>,
+}
+
+/// Importación de esquema GraphQL mediante el job `graphql` de ZAP.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConfigGraphqlZap {
+    pub endpoint: String,
+    /// Alternativo a `schema_archivo`; Rust descarga y ZAP usa `schemaFile`.
+    pub schema_url: Option<String>,
+    pub schema_archivo: Option<String>,
+    pub max_mensajes: Option<u32>,
+    pub max_query_depth: Option<u32>,
+    pub max_args_depth: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConfigHerramienta {
@@ -51,6 +108,16 @@ pub struct ConfigHerramienta {
     pub ruta: Option<String>,
     /// Argumentos separados. Si se omite se usan los predeterminados del catálogo.
     pub argumentos: Option<Vec<String>>,
+    /// Argumentos para consultar la versión. Por defecto `--version` (ZAP usa `-version`).
+    pub argumentos_version: Option<Vec<String>>,
+    /// Modo específico de integraciones que lo admiten (ZAP: `pasivo` o `activo`).
+    pub modo: Option<String>,
+    /// Solo para `zap`.
+    pub autenticacion: Option<ConfigAutenticacionZap>,
+    /// Solo para `zap`.
+    pub openapi: Option<ConfigOpenApiZap>,
+    /// Solo para `zap`.
+    pub graphql: Option<ConfigGraphqlZap>,
     pub timeout_segundos: Option<u64>,
     pub limite_salida_bytes: Option<usize>,
     /// Versión mínima esperada (por ejemplo "1.6.0"). Si se indica, se verifica con --version.
@@ -71,6 +138,11 @@ pub struct HerramientaResuelta {
     pub habilitada: bool,
     pub ruta: String,
     pub argumentos: Vec<String>,
+    pub argumentos_version: Vec<String>,
+    pub modo: Option<String>,
+    pub autenticacion: Option<ConfigAutenticacionZap>,
+    pub openapi: Option<ConfigOpenApiZap>,
+    pub graphql: Option<ConfigGraphqlZap>,
     pub timeout_segundos: u64,
     pub limite_salida_bytes: usize,
     pub version_minima: Option<String>,
@@ -162,7 +234,9 @@ impl ConfigHerramientas {
         let definicion = catalogo::definicion(clave)
             .ok_or_else(|| ErrorConfigHerramientas::Desconocida(clave.to_owned()))?;
         let parcial = self.herramientas.get(clave).cloned().unwrap_or_default();
-        let habilitada = parcial.habilitada.unwrap_or(true);
+        let habilitada = parcial
+            .habilitada
+            .unwrap_or(definicion.habilitada_por_defecto);
         if parcial.timeout_segundos == Some(0) {
             return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
                 "{clave}: timeout_segundos debe ser mayor que cero"
@@ -171,6 +245,67 @@ impl ConfigHerramientas {
         if parcial.limite_salida_bytes == Some(0) {
             return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
                 "{clave}: limite_salida_bytes debe ser mayor que cero"
+            )));
+        }
+        if parcial.modo.is_some() && clave != "zap" {
+            return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
+                "{clave}: el campo modo solo está soportado por zap"
+            )));
+        }
+        if clave != "zap"
+            && (parcial.autenticacion.is_some()
+                || parcial.openapi.is_some()
+                || parcial.graphql.is_some())
+        {
+            return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
+                "{clave}: autenticacion/openapi/graphql solo están soportados por zap"
+            )));
+        }
+        let autenticacion = match parcial.autenticacion {
+            Some(mut auth) => {
+                auth.tipo = auth.tipo.trim().to_ascii_lowercase();
+                validar_autenticacion_zap(clave, &auth)?;
+                Some(auth)
+            }
+            None => None,
+        };
+        let openapi = match parcial.openapi {
+            Some(openapi) => {
+                validar_openapi_zap(clave, &openapi)?;
+                Some(openapi)
+            }
+            None => None,
+        };
+        let graphql = match parcial.graphql {
+            Some(graphql) => {
+                validar_graphql_zap(clave, &graphql)?;
+                Some(graphql)
+            }
+            None => None,
+        };
+        let modo = if clave == "zap" {
+            let valor = parcial
+                .modo
+                .as_deref()
+                .unwrap_or("pasivo")
+                .trim()
+                .to_ascii_lowercase();
+            if valor != "pasivo" && valor != "activo" {
+                return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
+                    "{clave}: modo inválido '{valor}'; usa pasivo o activo"
+                )));
+            }
+            Some(valor)
+        } else {
+            None
+        };
+        if parcial
+            .argumentos_version
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+        {
+            return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
+                "{clave}: argumentos_version no puede estar vacío"
             )));
         }
         let configurada = parcial.ruta.filter(|r| !r.trim().is_empty());
@@ -183,11 +318,22 @@ impl ConfigHerramientas {
                 .map(|s| (*s).to_owned())
                 .collect()
         });
+        let argumentos_version = parcial.argumentos_version.unwrap_or_else(|| {
+            argumentos_version_por_defecto(clave)
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        });
         Ok(HerramientaResuelta {
             clave: clave.to_owned(),
             habilitada,
             ruta,
             argumentos,
+            argumentos_version,
+            modo,
+            autenticacion,
+            openapi,
+            graphql,
             timeout_segundos: parcial
                 .timeout_segundos
                 .unwrap_or_else(|| timeout_por_defecto(clave)),
@@ -195,6 +341,158 @@ impl ConfigHerramientas {
             version_minima: parcial.version_minima,
         })
     }
+}
+
+fn nombre_variable_entorno_valido(nombre: &str) -> bool {
+    let mut caracteres = nombre.chars();
+    let Some(primero) = caracteres.next() else {
+        return false;
+    };
+    (primero.is_ascii_alphabetic() || primero == '_')
+        && caracteres.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn url_http_valida(valor: &str) -> bool {
+    url::Url::parse(valor)
+        .ok()
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+}
+
+fn validar_autenticacion_zap(
+    clave: &str,
+    auth: &ConfigAutenticacionZap,
+) -> Result<(), ErrorConfigHerramientas> {
+    let error = |motivo: String| {
+        ErrorConfigHerramientas::ConfiguracionInvalida(format!("{clave}.autenticacion: {motivo}"))
+    };
+    if !matches!(auth.tipo.as_str(), "form" | "json" | "http") {
+        return Err(error(format!(
+            "tipo inválido '{}'; usa form, json o http",
+            auth.tipo
+        )));
+    }
+    if !nombre_variable_entorno_valido(auth.usuario_env.trim()) {
+        return Err(error(
+            "usuario_env debe ser un nombre de variable de entorno válido".into(),
+        ));
+    }
+    if !nombre_variable_entorno_valido(auth.password_env.trim()) {
+        return Err(error(
+            "password_env debe ser un nombre de variable de entorno válido".into(),
+        ));
+    }
+    if auth.usuario_env.trim() == auth.password_env.trim() {
+        return Err(error(
+            "usuario_env y password_env deben ser variables distintas".into(),
+        ));
+    }
+    if matches!(auth.tipo.as_str(), "form" | "json") {
+        let login = auth
+            .login_request_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| error("login_request_url es obligatoria para form/json".into()))?;
+        if !url_http_valida(login) {
+            return Err(error(
+                "login_request_url debe ser una URL HTTP/HTTPS".into(),
+            ));
+        }
+        if auth
+            .login_page_url
+            .as_deref()
+            .is_some_and(|valor| !url_http_valida(valor.trim()))
+        {
+            return Err(error("login_page_url debe ser una URL HTTP/HTTPS".into()));
+        }
+    } else {
+        let hostname = auth
+            .hostname
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| error("hostname es obligatorio para tipo http".into()))?;
+        if hostname.chars().any(char::is_whitespace) {
+            return Err(error("hostname no puede contener espacios".into()));
+        }
+    }
+    Ok(())
+}
+
+fn validar_openapi_zap(
+    clave: &str,
+    openapi: &ConfigOpenApiZap,
+) -> Result<(), ErrorConfigHerramientas> {
+    let error = |motivo: String| {
+        ErrorConfigHerramientas::ConfiguracionInvalida(format!("{clave}.openapi: {motivo}"))
+    };
+    let archivo = openapi
+        .archivo
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let url = openapi
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if archivo.is_some() == url.is_some() {
+        return Err(error("indica exactamente uno de archivo o url".into()));
+    }
+    if url.is_some_and(|valor| !url_http_valida(valor)) {
+        return Err(error("url debe ser una URL HTTP/HTTPS".into()));
+    }
+    if openapi
+        .target_url
+        .as_deref()
+        .is_some_and(|valor| !url_http_valida(valor.trim()))
+    {
+        return Err(error("target_url debe ser una URL HTTP/HTTPS".into()));
+    }
+    if openapi.max_mensajes == Some(0) {
+        return Err(error("max_mensajes debe ser mayor que cero".into()));
+    }
+    Ok(())
+}
+
+fn validar_graphql_zap(
+    clave: &str,
+    graphql: &ConfigGraphqlZap,
+) -> Result<(), ErrorConfigHerramientas> {
+    let error = |motivo: String| {
+        ErrorConfigHerramientas::ConfiguracionInvalida(format!("{clave}.graphql: {motivo}"))
+    };
+    let endpoint = graphql.endpoint.trim();
+    if !url_http_valida(endpoint) {
+        return Err(error("endpoint debe ser una URL HTTP/HTTPS".into()));
+    }
+    let schema_url = graphql
+        .schema_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let schema_archivo = graphql
+        .schema_archivo
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if schema_url.is_some() && schema_archivo.is_some() {
+        return Err(error(
+            "indica como máximo uno de schema_url o schema_archivo".into(),
+        ));
+    }
+    if schema_url.is_some_and(|valor| !url_http_valida(valor)) {
+        return Err(error("schema_url debe ser una URL HTTP/HTTPS".into()));
+    }
+    if graphql.max_mensajes == Some(0)
+        || graphql.max_query_depth == Some(0)
+        || graphql.max_args_depth == Some(0)
+    {
+        return Err(error(
+            "max_mensajes, max_query_depth y max_args_depth deben ser mayores que cero".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Sustituye marcadores `{url}`, `{host}`, `{puerto}`, `{dominio}`, `{salida}` y `{recursos}`
@@ -281,6 +579,44 @@ pub fn ejemplo_toml() -> String {
     );
     for definicion in catalogo::HERRAMIENTAS {
         salida.push_str(&format!("[herramientas.\"{}\"]\n", definicion.clave));
+        if definicion.clave == "zap" {
+            salida.push_str("# Opcional (opt-in). Requiere una instalación externa de ZAP con Java y los add-ons de Automation Framework.\n");
+            salida.push_str("habilitada = false\n");
+            salida.push_str("ruta = \"zap.sh\" # En Windows zap.bat; o java con argumentos [\"-jar\", \"<ruta>/zap.jar\", ...]\n");
+            salida.push_str("modo = \"pasivo\" # pasivo | activo (el modo activo requiere autorización expresa)\n");
+            salida.push_str("argumentos = [\"-cmd\", \"-silent\", \"-dir\", \"{zap_home}\", \"-autorun\", \"{zap_plan}\"]\n");
+            salida.push_str("argumentos_version = [\"-version\"]\n");
+            salida.push_str(&format!(
+                "timeout_segundos = {}\n",
+                timeout_por_defecto(definicion.clave)
+            ));
+            salida.push_str(&format!(
+                "limite_salida_bytes = {LIMITE_SALIDA_DEFECTO}\n\n"
+            ));
+            salida.push_str(
+                "# Autenticación opcional (los secretos se leen de variables de entorno):\n",
+            );
+            salida.push_str("# [herramientas.\"zap\".autenticacion]\n");
+            salida.push_str("# tipo = \"form\" # form | json | http\n");
+            salida.push_str("# login_page_url = \"{url}\"\n");
+            salida.push_str("# login_request_url = \"{url}/login\"\n");
+            salida.push_str("# cuerpo_login = \"username={usuario}&password={password}\"\n");
+            salida.push_str("# usuario_env = \"PENTSTS_ZAP_USER\"\n");
+            salida.push_str("# password_env = \"PENTSTS_ZAP_PASS\"\n\n");
+            salida.push_str(
+                "# Importación opcional de OpenAPI (archivo local o url descargada por pentsts):\n",
+            );
+            salida.push_str("# [herramientas.\"zap\".openapi]\n");
+            salida.push_str("# archivo = \"openapi.json\"\n");
+            salida.push_str("# max_mensajes = 100\n\n");
+            salida.push_str("# Importación opcional de GraphQL:\n");
+            salida.push_str("# [herramientas.\"zap\".graphql]\n");
+            salida.push_str("# endpoint = \"{url}/graphql\"\n");
+            salida.push_str("# max_mensajes = 100\n");
+            salida.push_str("# max_query_depth = 3\n");
+            salida.push_str("# max_args_depth = 2\n\n");
+            continue;
+        }
         salida.push_str("habilitada = true\n");
         if definicion.clave == "http-head" {
             salida.push_str("# Comprobación interna; no necesita ejecutable.\n\n");
@@ -316,19 +652,111 @@ mod pruebas {
     #[test]
     fn por_defecto_resuelve_todo_el_catalogo_habilitado() {
         let config = ConfigHerramientas::por_defecto();
-        assert_eq!(catalogo::claves().len(), 10);
+        assert_eq!(catalogo::claves().len(), 11);
         for clave in catalogo::claves() {
             let resuelta = config.resolver(clave).unwrap();
-            assert!(
-                resuelta.habilitada,
-                "{clave} debe estar habilitada por defecto"
+            let esperada = clave != "zap";
+            assert_eq!(
+                resuelta.habilitada, esperada,
+                "{clave}: habilitación por defecto inesperada"
             );
         }
         assert_eq!(config.resolver("httpx").unwrap().timeout_segundos, 60);
         assert_eq!(config.resolver("nuclei").unwrap().timeout_segundos, 300);
         assert_eq!(config.resolver("subfinder").unwrap().timeout_segundos, 120);
+        assert_eq!(config.resolver("zap").unwrap().timeout_segundos, 600);
+        assert_eq!(
+            config.resolver("zap").unwrap().modo.as_deref(),
+            Some("pasivo")
+        );
+        assert_eq!(
+            config.resolver("zap").unwrap().argumentos_version,
+            vec!["-version".to_string()]
+        );
         assert!(config.resolver("sqlmap").is_err());
         assert!(config.resolver("testssl.sh").is_err());
+    }
+
+    #[test]
+    fn zap_valida_modo_y_solo_lo_admite_esa_herramienta() {
+        let mut config = ConfigHerramientas::por_defecto();
+        {
+            let zap = config.herramientas.get_mut("zap").unwrap();
+            zap.habilitada = Some(true);
+            zap.modo = Some("ACTIVO".into());
+        }
+        assert_eq!(
+            config.resolver("zap").unwrap().modo.as_deref(),
+            Some("activo")
+        );
+        config.herramientas.get_mut("zap").unwrap().modo = Some("otro".into());
+        assert!(config.resolver("zap").is_err());
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("httpx").unwrap().modo = Some("activo".into());
+        assert!(config.resolver("httpx").is_err());
+    }
+
+    #[test]
+    fn zap_valida_autenticacion_openapi_y_graphql() {
+        let mut config = ConfigHerramientas::por_defecto();
+        {
+            let zap = config.herramientas.get_mut("zap").unwrap();
+            zap.autenticacion = Some(ConfigAutenticacionZap {
+                tipo: "form".into(),
+                login_request_url: Some("https://ejemplo.test/login".into()),
+                usuario_env: "ZAP_USER".into(),
+                password_env: "ZAP_PASS".into(),
+                ..Default::default()
+            });
+            zap.openapi = Some(ConfigOpenApiZap {
+                archivo: Some("openapi.json".into()),
+                max_mensajes: Some(10),
+                ..Default::default()
+            });
+            zap.graphql = Some(ConfigGraphqlZap {
+                endpoint: "https://ejemplo.test/graphql".into(),
+                max_query_depth: Some(3),
+                ..Default::default()
+            });
+        }
+        let resuelta = config.resolver("zap").unwrap();
+        assert!(resuelta.autenticacion.is_some());
+        assert!(resuelta.openapi.is_some());
+        assert!(resuelta.graphql.is_some());
+
+        config
+            .herramientas
+            .get_mut("zap")
+            .unwrap()
+            .autenticacion
+            .as_mut()
+            .unwrap()
+            .usuario_env = "MAL NOMBRE".into();
+        assert!(config.resolver("zap").is_err());
+
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("zap").unwrap().openapi = Some(ConfigOpenApiZap {
+            archivo: Some("openapi.json".into()),
+            url: Some("https://ejemplo.test/openapi.json".into()),
+            ..Default::default()
+        });
+        assert!(config.resolver("zap").is_err());
+
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("zap").unwrap().graphql = Some(ConfigGraphqlZap {
+            endpoint: "https://ejemplo.test/graphql".into(),
+            schema_url: Some("https://ejemplo.test/schema.graphql".into()),
+            schema_archivo: Some("schema.graphql".into()),
+            ..Default::default()
+        });
+        assert!(config.resolver("zap").is_err());
+
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("httpx").unwrap().openapi = Some(ConfigOpenApiZap {
+            archivo: Some("openapi.json".into()),
+            ..Default::default()
+        });
+        assert!(config.resolver("httpx").is_err());
     }
 
     #[test]
@@ -352,7 +780,15 @@ mod pruebas {
         let config = ConfigHerramientas::cargar(&ruta).unwrap();
         assert_eq!(config.herramientas.len(), catalogo::claves().len());
         for clave in catalogo::claves() {
-            assert!(config.resolver(clave).unwrap().habilitada, "{clave}");
+            let resuelta = config.resolver(clave).unwrap();
+            if clave == "zap" {
+                assert!(
+                    !resuelta.habilitada,
+                    "zap debe quedar deshabilitada en el ejemplo"
+                );
+            } else {
+                assert!(resuelta.habilitada, "{clave}");
+            }
         }
         assert!(config.resolver("ffuf").unwrap().habilitada);
         assert!(config.resolver("gobuster").unwrap().habilitada);
@@ -399,5 +835,7 @@ mod pruebas {
         assert_eq!(config.herramientas.len(), catalogo::claves().len());
         assert!(config.herramientas["ffuf"].habilitada.unwrap_or(false));
         assert!(config.herramientas["gobuster"].habilitada.unwrap_or(false));
+        assert_eq!(config.herramientas["zap"].habilitada, Some(false));
+        assert_eq!(config.herramientas["zap"].modo.as_deref(), Some("pasivo"));
     }
 }

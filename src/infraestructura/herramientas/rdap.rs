@@ -9,6 +9,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Api,
     descripcion: "Consulta RDAP (HTTP) del dominio del objetivo. No aplica a direcciones IP.",
     formato: Formato::WhoisRdap,
+    habilitada_por_defecto: true,
     respeta_exclusiones: true,
     requiere_url: false,
     agrupa_rutas: false,

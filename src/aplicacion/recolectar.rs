@@ -1,4 +1,5 @@
 use super::agentes::{ErrorAgente, comprobar_rol};
+use crate::dominio::alcance::AlcanceValidado;
 use crate::dominio::{FuenteLocal, IdEvidencia, ResumenFuente, Rol, Tarea};
 use crate::infraestructura::herramientas;
 use std::io;
@@ -11,6 +12,7 @@ pub fn recolectar<R: io::Read>(
     id: IdEvidencia,
     fecha: &str,
     max_muestra: usize,
+    alcance: Option<&AlcanceValidado>,
 ) -> Result<ResumenFuente, ErrorAgente> {
     comprobar_rol(tarea, Rol::Recoleccion)?;
     let importacion = tarea
@@ -28,6 +30,7 @@ pub fn recolectar<R: io::Read>(
         id,
         fecha,
         max_muestra,
+        alcance,
     )
     .map_err(ErrorAgente::Fuente)
 }
@@ -41,6 +44,7 @@ pub fn recolectar_salida<R: io::Read>(
     id: IdEvidencia,
     fecha: &str,
     max_muestra: usize,
+    alcance: Option<&AlcanceValidado>,
 ) -> Result<ResumenFuente, ErrorAgente> {
     comprobar_rol(tarea, Rol::Recoleccion)?;
     let importacion = tarea
@@ -59,6 +63,7 @@ pub fn recolectar_salida<R: io::Read>(
         fecha,
         max_muestra,
         true,
+        alcance,
     )
     .map_err(ErrorAgente::Fuente)
 }

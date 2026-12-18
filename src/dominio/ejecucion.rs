@@ -5,6 +5,7 @@ use super::*;
 #[serde(rename_all = "snake_case")]
 pub enum EstadoOperacion {
     Completada,
+    ConAdvertencias,
     Fallida,
     TiempoAgotado,
     Cancelada,
@@ -20,6 +21,7 @@ impl fmt::Display for EstadoOperacion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Completada => "completada",
+            Self::ConAdvertencias => "completada con advertencias",
             Self::Fallida => "fallida",
             Self::TiempoAgotado => "tiempo agotado",
             Self::Cancelada => "cancelada",
@@ -56,6 +58,9 @@ pub struct DetalleOperacion {
     pub stderr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archivo_salida: Option<String>,
+    /// Artefactos auxiliares generados para la operación (por ejemplo, el plan YAML de ZAP).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artefactos_auxiliares: Vec<String>,
     #[serde(default)]
     pub stdout_bytes: usize,
     #[serde(default)]

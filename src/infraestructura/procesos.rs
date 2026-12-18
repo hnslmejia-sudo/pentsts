@@ -98,6 +98,19 @@ pub fn ejecutar_proceso(
     limite_salida: usize,
     cancelado: &AtomicBool,
 ) -> Result<SalidaProceso, ErrorLanzamiento> {
+    ejecutar_proceso_con_entorno(programa, argumentos, timeout, limite_salida, cancelado, &[])
+}
+
+/// Igual que [`ejecutar_proceso`], añadiendo variables de entorno al proceso
+/// hijo sin persistirlas en argumentos ni en la salida registrada.
+pub fn ejecutar_proceso_con_entorno(
+    programa: &str,
+    argumentos: &[String],
+    timeout: Duration,
+    limite_salida: usize,
+    cancelado: &AtomicBool,
+    entorno: &[(String, String)],
+) -> Result<SalidaProceso, ErrorLanzamiento> {
     let inicio = ahora();
     let reloj = Instant::now();
     let mut comando = Command::new(programa);
@@ -106,6 +119,9 @@ pub fn ejecutar_proceso(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (nombre, valor) in entorno {
+        comando.env(nombre, valor);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -204,13 +220,28 @@ pub fn detectar_version(
     programa: &str,
     cancelado: &AtomicBool,
 ) -> Result<Option<String>, ErrorLanzamiento> {
-    let salida = ejecutar_proceso(
-        programa,
-        &["--version".to_string()],
-        Duration::from_secs(5),
-        16 * 1024,
-        cancelado,
-    )?;
+    detectar_version_con_argumentos(programa, &["--version".to_string()], cancelado)
+}
+
+/// Igual que [`detectar_version`], usando los argumentos indicados por la
+/// configuración de la herramienta (por ejemplo, ZAP usa `-version`).
+pub fn detectar_version_con_argumentos(
+    programa: &str,
+    argumentos: &[String],
+    cancelado: &AtomicBool,
+) -> Result<Option<String>, ErrorLanzamiento> {
+    detectar_version_con_argumentos_timeout(programa, argumentos, Duration::from_secs(5), cancelado)
+}
+
+/// Igual que [`detectar_version_con_argumentos`], con tiempo de espera
+/// configurable (útil para herramientas que arrancan una JVM).
+pub fn detectar_version_con_argumentos_timeout(
+    programa: &str,
+    argumentos: &[String],
+    timeout: Duration,
+    cancelado: &AtomicBool,
+) -> Result<Option<String>, ErrorLanzamiento> {
+    let salida = ejecutar_proceso(programa, argumentos, timeout, 16 * 1024, cancelado)?;
     let texto_out = String::from_utf8_lossy(&salida.stdout);
     let texto_err = String::from_utf8_lossy(&salida.stderr);
     Ok(elegir_linea_version(

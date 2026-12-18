@@ -159,7 +159,21 @@ pub fn planificar_autonoma(
         let resuelta = config
             .resolver(definicion.clave)
             .map_err(|e| ErrorPlanificacion::OperacionInvalida(e.to_string()))?;
-        let activo = if definicion.usa_host {
+        // Las herramientas opt-in (como ZAP) no forman parte del plan habitual
+        // hasta que el usuario las habilita explícitamente.
+        if !definicion.habilitada_por_defecto
+            && config
+                .herramientas
+                .get(definicion.clave)
+                .and_then(|c| c.habilitada)
+                != Some(true)
+        {
+            continue;
+        }
+        let activo = if definicion.clave == "zap" {
+            crate::infraestructura::herramientas::zap::url_contexto(validado.alcance())
+                .unwrap_or_else(|| objetivo.clone())
+        } else if definicion.usa_host {
             host.clone()
         } else {
             objetivo.clone()
@@ -353,6 +367,50 @@ mod pruebas {
             .filter_map(|t| t.importacion.as_ref().map(|i| i.herramienta.as_str()))
             .collect();
         assert_eq!(con_nota, vec!["whois-rdap", "subfinder"]);
+    }
+
+    #[test]
+    fn zap_solo_aparece_si_se_habilita_y_se_omite_con_exclusiones() {
+        let config = ConfigHerramientas::por_defecto();
+        let plan = planificar_autonoma(IdEjecucion::nuevo(1), alcance(), &config).unwrap();
+        assert!(plan.tareas.iter().all(|tarea| {
+            tarea
+                .importacion
+                .as_ref()
+                .is_none_or(|i| i.herramienta != "zap")
+        }));
+
+        let mut config = config;
+        config.herramientas.get_mut("zap").unwrap().habilitada = Some(true);
+        let plan = planificar_autonoma(IdEjecucion::nuevo(2), alcance(), &config).unwrap();
+        let zap = plan
+            .tareas
+            .iter()
+            .find(|t| {
+                t.importacion
+                    .as_ref()
+                    .is_some_and(|i| i.herramienta == "zap")
+            })
+            .unwrap();
+        assert!(zap.nota.is_none());
+        assert_eq!(
+            zap.importacion.as_ref().unwrap().activo,
+            "http://127.0.0.1:8080/"
+        );
+
+        let mut con_exclusiones = alcance();
+        con_exclusiones.exclusiones.push("/privado".into());
+        let plan = planificar_autonoma(IdEjecucion::nuevo(3), con_exclusiones, &config).unwrap();
+        let zap = plan
+            .tareas
+            .iter()
+            .find(|t| {
+                t.importacion
+                    .as_ref()
+                    .is_some_and(|i| i.herramienta == "zap")
+            })
+            .unwrap();
+        assert!(zap.nota.is_none());
     }
 
     #[test]

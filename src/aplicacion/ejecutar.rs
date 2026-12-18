@@ -166,6 +166,7 @@ pub fn ejecutar_revision_autonoma(
     let id_ejecucion = plan.id_ejecucion;
 
     let mut fuentes_importadas = Vec::new();
+    let mut advertencias = Vec::new();
     let mut cola_cli: Vec<Trabajo> = Vec::new();
 
     // 1. Clasificar tareas: omitidas por nota, internas/API o trabajos CLI.
@@ -267,6 +268,7 @@ pub fn ejecutar_revision_autonoma(
                             IdEvidencia::nuevo(tarea.id.valor()),
                             fecha,
                             solicitud.max_muestra,
+                            Some(&validado),
                         ) {
                             Ok(resumen) => {
                                 registro.evidencias.push(resumen.evidencia.clone());
@@ -351,6 +353,7 @@ pub fn ejecutar_revision_autonoma(
                             IdEvidencia::nuevo(tarea.id.valor()),
                             fecha,
                             solicitud.max_muestra,
+                            Some(&validado),
                         ) {
                             Ok(resumen) => {
                                 let con_observaciones = resumen.observaciones_unicas > 0;
@@ -519,6 +522,7 @@ pub fn ejecutar_revision_autonoma(
                     fecha,
                     solicitud.max_muestra,
                     &mut fuentes_importadas,
+                    &mut advertencias,
                 )?;
             }
             Ok(())
@@ -538,7 +542,7 @@ pub fn ejecutar_revision_autonoma(
         etapas,
         analisis,
         Vec::new(),
-        Vec::new(),
+        advertencias,
     )?;
 
     let mut informe = evaluacion::generar_informe(&registro, revision.as_ref(), &[], fecha)
@@ -599,6 +603,7 @@ fn aplicar_resultado_cli(
     fecha: &str,
     max_muestra: usize,
     fuentes_importadas: &mut Vec<crate::infraestructura::herramientas::ResumenFuente>,
+    advertencias: &mut Vec<String>,
 ) -> Result<(), ErrorOrquestacion> {
     let tarea = plan
         .tareas
@@ -658,7 +663,6 @@ fn aplicar_resultado_cli(
             None,
         );
     }
-    let _ = validado; // el alcance ya se validó antes de lanzar el proceso
     let salida = resultado
         .salida
         .as_ref()
@@ -678,14 +682,28 @@ fn aplicar_resultado_cli(
         .importacion
         .as_ref()
         .ok_or(ErrorOrquestacion::PlanInvalido)?;
-    match agentes::recolectar_salida(
-        tarea,
-        &tarea.fuentes_permitidas[0],
-        Cursor::new(contenido),
-        id_evidencia,
-        fecha,
-        max_muestra,
-    ) {
+    let recolectado = if importacion.herramienta == "zap" {
+        agentes::recolectar(
+            tarea,
+            &tarea.fuentes_permitidas[0],
+            Cursor::new(contenido),
+            id_evidencia,
+            fecha,
+            max_muestra,
+            Some(validado),
+        )
+    } else {
+        agentes::recolectar_salida(
+            tarea,
+            &tarea.fuentes_permitidas[0],
+            Cursor::new(contenido),
+            id_evidencia,
+            fecha,
+            max_muestra,
+            Some(validado),
+        )
+    };
+    match recolectado {
         Ok(resumen) => {
             let con_observaciones = resumen.observaciones_unicas > 0;
             if con_observaciones {
@@ -694,7 +712,18 @@ fn aplicar_resultado_cli(
             fuentes_importadas.push(resumen);
             detalle.estado = Some(EstadoOperacion::Completada);
             detalle.motivo = None;
-            let _ = importacion;
+            if resultado.estado == EstadoOperacion::ConAdvertencias {
+                detalle.estado = Some(EstadoOperacion::ConAdvertencias);
+                detalle.motivo = resultado.motivo.clone();
+                advertencias.push(format!(
+                    "La herramienta {} terminó con advertencias: {}",
+                    detalle.herramienta,
+                    resultado
+                        .motivo
+                        .as_deref()
+                        .unwrap_or("código de salida con advertencias")
+                ));
+            }
             guardar_resultado(
                 almacenamiento,
                 registro,
@@ -733,6 +762,7 @@ fn detalle_desde_resultado(
             .unwrap_or_else(|| "desconocida".into()),
         version: resultado.version.clone(),
         argumentos: resultado.trabajo.argumentos_redactados.clone(),
+        artefactos_auxiliares: resultado.trabajo.auxiliares.clone(),
         estado: Some(resultado.estado),
         motivo: resultado.motivo.clone(),
         ..DetalleOperacion::default()

@@ -260,6 +260,162 @@ mod pruebas_revision {
     }
 
     #[test]
+    fn zap_pasivo_y_activo_generan_plan_importan_informe_y_registran_advertencias() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (prog, prefix) = script(
+            dir.path(),
+            "zap.ps1",
+            r#"
+if ($args -contains '-version') { Write-Output 'ZAP 2.15.0'; exit 0 }
+$autorun = $args.IndexOf('-autorun')
+if ($autorun -lt 0 -or $autorun + 1 -ge $args.Length) { exit 1 }
+$plan = Get-Content -Raw $args[$autorun + 1]
+$dirQuoted = [regex]::Match($plan, 'reportDir: (".*?")').Groups[1].Value
+$fileQuoted = [regex]::Match($plan, 'reportFile: (".*?")').Groups[1].Value
+$reportDir = $dirQuoted | ConvertFrom-Json
+$reportFile = $fileQuoted | ConvertFrom-Json
+$out = Join-Path $reportDir ($reportFile + '.json')
+$json = '{"site":[{"@name":"http://127.0.0.1:9999","alerts":[{"pluginid":"10021","alert":"X-Content-Type-Options Header Missing","riskcode":"1","instances":[{"uri":"http://127.0.0.1:9999/"}]}]}]}'
+Set-Content -Path $out -Value $json -Encoding UTF8
+Write-Output 'ZAP plan finished with warnings'
+exit 2
+"#,
+        );
+        #[cfg(unix)]
+        let (prog, prefix) = script(
+            dir.path(),
+            "zap.sh",
+            r#"if [ "$1" = "-version" ]; then echo "ZAP 2.15.0"; exit 0; fi
+prev=""
+plan=""
+for a in "$@"; do
+  if [ "$prev" = "-autorun" ]; then plan="$a"; fi
+  prev="$a"
+done
+dir=$(sed -n 's/^ *reportDir: "\(.*\)"$/\1/p' "$plan" | head -1)
+file=$(sed -n 's/^ *reportFile: "\(.*\)"$/\1/p' "$plan" | head -1)
+mkdir -p "$dir"
+printf '%s' '{"site":[{"@name":"http://127.0.0.1:9999","alerts":[{"pluginid":"10021","alert":"X-Content-Type-Options Header Missing","riskcode":"1","instances":[{"uri":"http://127.0.0.1:9999/"}]}]}]}' > "$dir/$file.json"
+echo "ZAP plan finished with warnings"
+exit 2
+"#,
+        );
+        for (modo, espera_activo) in [("pasivo", false), ("activo", true)] {
+            let mut config = config_solo(Some("zap"));
+            let zap = config.herramientas.get_mut("zap").unwrap();
+            zap.ruta = Some(prog.clone());
+            let mut args = prefix.clone();
+            args.extend([
+                "-cmd".into(),
+                "-silent".into(),
+                "-dir".into(),
+                "{zap_home}".into(),
+                "-autorun".into(),
+                "{zap_plan}".into(),
+            ]);
+            zap.argumentos = Some(args);
+            let mut version_args = prefix.clone();
+            version_args.push("-version".into());
+            zap.argumentos_version = Some(version_args);
+            zap.modo = Some(modo.into());
+            zap.timeout_segundos = Some(20);
+            let almacen = Almacenamiento::en(dir.path().join(format!("ejecuciones-{modo}")));
+            let informe = revisar(
+                None,
+                Some(&config),
+                alcance("http://127.0.0.1:9999/".into()),
+                5,
+                &almacen,
+                None,
+            )
+            .unwrap();
+            let tarea = informe
+                .resultados
+                .iter()
+                .find(|r| r.operacion.as_ref().is_some_and(|o| o.herramienta == "zap"))
+                .unwrap();
+            assert_eq!(tarea.estado, EstadoTarea::Completada);
+            let operacion = tarea.operacion.as_ref().unwrap();
+            assert_eq!(
+                operacion.estado,
+                Some(crate::dominio::EstadoOperacion::ConAdvertencias)
+            );
+            assert!(!operacion.artefactos_auxiliares.is_empty());
+            assert!(informe.observaciones.iter().any(|o| {
+                o.contains("X-Content-Type-Options Header Missing")
+                    && o.contains("severidad declarada: low")
+            }));
+            assert!(
+                informe
+                    .limitaciones
+                    .iter()
+                    .any(|l| l.contains("terminó con advertencias"))
+            );
+            let plan = String::from_utf8(
+                almacen
+                    .leer_artefacto(&operacion.artefactos_auxiliares[0])
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(plan.contains("type: passiveScan-wait"));
+            assert_eq!(plan.contains("type: activeScan"), espera_activo);
+        }
+    }
+
+    #[test]
+    fn zap_sin_informe_generado_es_fallida_no_sin_hallazgos() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (prog, prefix) = script(
+            dir.path(),
+            "zap-vacio.ps1",
+            "if ($args -contains '-version') { Write-Output 'ZAP 2.15.0'; exit 0 }\nexit 0\n",
+        );
+        #[cfg(unix)]
+        let (prog, prefix) = script(
+            dir.path(),
+            "zap-vacio.sh",
+            "if [ \"$1\" = '-version' ]; then echo 'ZAP 2.15.0'; exit 0; fi\nexit 0\n",
+        );
+        let mut config = config_solo(Some("zap"));
+        let zap = config.herramientas.get_mut("zap").unwrap();
+        zap.ruta = Some(prog);
+        let mut args = prefix.clone();
+        args.extend([
+            "-cmd".into(),
+            "-dir".into(),
+            "{zap_home}".into(),
+            "-autorun".into(),
+            "{zap_plan}".into(),
+        ]);
+        zap.argumentos = Some(args);
+        let mut version_args = prefix.clone();
+        version_args.push("-version".into());
+        zap.argumentos_version = Some(version_args);
+        let almacen = Almacenamiento::en(dir.path().join("ejecuciones"));
+        let informe = revisar(
+            None,
+            Some(&config),
+            alcance("http://127.0.0.1:9999/".into()),
+            5,
+            &almacen,
+            None,
+        )
+        .unwrap();
+        let tarea = informe
+            .resultados
+            .iter()
+            .find(|r| r.operacion.as_ref().is_some_and(|o| o.herramienta == "zap"))
+            .unwrap();
+        assert!(matches!(tarea.estado, EstadoTarea::Fallida { .. }));
+        assert_eq!(
+            tarea.operacion.as_ref().unwrap().estado,
+            Some(crate::dominio::EstadoOperacion::Fallida)
+        );
+    }
+
+    #[test]
     fn salida_vacia_se_reporta_como_sin_hallazgos_no_como_fallo() {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(windows)]
@@ -644,5 +800,85 @@ mod pruebas_revision {
                 Some(crate::dominio::EstadoOperacion::VersionIncompatible)
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requiere PENTSTS_ZAP_JAVA y PENTSTS_ZAP_JAR con ZAP 2.17+ instalado localmente"]
+    fn smoke_zap_real_pasivo_contra_servidor_local() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let java = std::env::var("PENTSTS_ZAP_JAVA").expect("define PENTSTS_ZAP_JAVA");
+        let jar = std::env::var("PENTSTS_ZAP_JAR").expect("define PENTSTS_ZAP_JAR");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let direccion = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_servidor = Arc::clone(&stop);
+        let servidor = std::thread::spawn(move || {
+            while !stop_servidor.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut conexion, _)) => {
+                        let _ = conexion.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buffer = [0u8; 4096];
+                        let _ = std::io::Read::read(&mut conexion, &mut buffer);
+                        let cuerpo = "<html><head><title>pentsts local</title></head><body><a href=\"/dos\">dos</a></body></html>";
+                        let respuesta = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            cuerpo.len(),
+                            cuerpo
+                        );
+                        let _ = conexion.write_all(respuesta.as_bytes());
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_solo(Some("zap"));
+        let zap = config.herramientas.get_mut("zap").unwrap();
+        zap.ruta = Some(java.clone());
+        zap.argumentos = Some(vec![
+            "-jar".into(),
+            jar.clone(),
+            "-cmd".into(),
+            "-silent".into(),
+            "-dir".into(),
+            "{zap_home}".into(),
+            "-autorun".into(),
+            "{zap_plan}".into(),
+        ]);
+        zap.argumentos_version = Some(vec!["-jar".into(), jar, "-version".into()]);
+        zap.modo = Some("pasivo".into());
+        zap.timeout_segundos = Some(180);
+        let almacen = Almacenamiento::en(dir.path().join("ejecuciones"));
+        let objetivo = alcance(format!("http://{direccion}/"));
+        let informe = revisar(None, Some(&config), objetivo, 20, &almacen, None).unwrap();
+        stop.store(true, Ordering::SeqCst);
+        servidor.join().unwrap();
+        let tarea = informe
+            .resultados
+            .iter()
+            .find(|r| r.operacion.as_ref().is_some_and(|o| o.herramienta == "zap"))
+            .unwrap();
+        assert!(
+            matches!(
+                tarea.operacion.as_ref().unwrap().estado,
+                Some(crate::dominio::EstadoOperacion::Completada)
+                    | Some(crate::dominio::EstadoOperacion::ConAdvertencias)
+            ),
+            "estado inesperado: {:?}",
+            tarea.operacion
+        );
+        let version = tarea.operacion.as_ref().unwrap().version.clone();
+        assert!(
+            version.as_deref().is_some_and(|v| v.contains("2.17")),
+            "versión detectada: {version:?}"
+        );
+        assert!(!informe.observaciones.is_empty());
     }
 }

@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "Webanalyze (tecnologías web compatibles con Wappalyzer) con salida JSON.",
     formato: Formato::WebanalyzeJson,
+    habilitada_por_defecto: true,
     respeta_exclusiones: true,
     requiere_url: true,
     agrupa_rutas: false,

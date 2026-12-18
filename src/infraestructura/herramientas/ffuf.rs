@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "ffuf con lista de palabras configurada por el usuario; se omite si hay exclusiones.",
     formato: Formato::FfufJson,
+    habilitada_por_defecto: true,
     respeta_exclusiones: false,
     requiere_url: true,
     agrupa_rutas: true,

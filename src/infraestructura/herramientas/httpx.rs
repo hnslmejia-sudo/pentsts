@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "httpx de ProjectDiscovery sobre la URL autorizada; salida JSONL.",
     formato: Formato::Httpx,
+    habilitada_por_defecto: true,
     respeta_exclusiones: true,
     requiere_url: true,
     agrupa_rutas: false,

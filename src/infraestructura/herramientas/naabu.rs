@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "Naabu (ProjectDiscovery) sobre el host del objetivo con escaneo TCP connect y salida JSONL.",
     formato: Formato::Naabu,
+    habilitada_por_defecto: true,
     respeta_exclusiones: true,
     requiere_url: false,
     agrupa_rutas: false,

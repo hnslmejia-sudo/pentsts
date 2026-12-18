@@ -78,6 +78,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Interno,
     descripcion: "Comprobación HEAD interna sin seguir redirecciones; registra estado HTTP y HSTS.",
     formato: Formato::RevisionJson,
+    habilitada_por_defecto: true,
     respeta_exclusiones: true,
     requiere_url: true,
     agrupa_rutas: false,

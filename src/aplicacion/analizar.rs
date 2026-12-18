@@ -82,6 +82,7 @@ pub fn analizar(tarea: &Tarea, fuentes: &[ResumenFuente]) -> Result<Analisis, Er
                 | "zap-activo"
                 | "nikto"
                 | "nuclei"
+                | "zap"
                 | "burp-community"
                 | "burp-repeater"
                 | "sqlmap"

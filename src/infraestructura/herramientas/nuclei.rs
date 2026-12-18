@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "Nuclei (ProjectDiscovery) con plantillas de exposición/misconfiguración; se omite si hay exclusiones.",
     formato: Formato::Nuclei,
+    habilitada_por_defecto: true,
     respeta_exclusiones: false,
     requiere_url: true,
     agrupa_rutas: true,

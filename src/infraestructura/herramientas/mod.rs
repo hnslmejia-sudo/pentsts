@@ -1,6 +1,7 @@
 //! Catálogo de formatos y parsers de evidencia, tanto para salidas de
 //! herramientas CLI como para informes locales importados con `--manifest`.
 
+use crate::dominio::alcance::AlcanceValidado;
 use crate::dominio::{Evidencia, IdEvidencia, Tarea};
 pub use crate::dominio::{Formato, FuenteLocal, ResumenFuente};
 use serde::Deserialize;
@@ -21,6 +22,7 @@ pub const CATALOGO: &[(&str, Formato)] = &[
     ("katana", Formato::Katana),
     ("burp-community", Formato::RevisionJson),
     ("zap-pasivo", Formato::ZapJson),
+    ("zap", Formato::ZapJson),
     ("nikto", Formato::RevisionJson),
     ("nuclei", Formato::Nuclei),
     ("ffuf", Formato::FfufJson),
@@ -43,8 +45,18 @@ pub fn importar<R: Read>(
     id: IdEvidencia,
     fecha: &str,
     max_muestra: usize,
+    alcance: Option<&AlcanceValidado>,
 ) -> io::Result<ResumenFuente> {
-    importar_con_fallback(tarea, fuente, activo, id, fecha, max_muestra, false)
+    importar_con_fallback(
+        tarea,
+        fuente,
+        activo,
+        id,
+        fecha,
+        max_muestra,
+        false,
+        alcance,
+    )
 }
 
 /// Igual que [`importar`], pero para salidas de herramientas CLI permite un
@@ -57,6 +69,7 @@ pub fn importar_con_fallback<R: Read>(
     fecha: &str,
     max_muestra: usize,
     permitir_fallback: bool,
+    alcance: Option<&AlcanceValidado>,
 ) -> io::Result<ResumenFuente> {
     if !tarea
         .fuentes_permitidas
@@ -93,11 +106,12 @@ pub fn importar_con_fallback<R: Read>(
         return Err(invalido("Archivo vacío"));
     }
     let descubiertos = extraer_descubiertos(formato, contenido, activo);
-    let observaciones = match leer_observaciones(formato, contenido, activo, fuente.herramienta) {
-        Ok(valor) => valor,
-        Err(error) if permitir_fallback => observaciones_texto_libre(contenido, &error),
-        Err(error) => return Err(error),
-    };
+    let observaciones =
+        match leer_observaciones(formato, contenido, activo, fuente.herramienta, alcance) {
+            Ok(valor) => valor,
+            Err(error) if permitir_fallback => observaciones_texto_libre(contenido, &error),
+            Err(error) => return Err(error),
+        };
     let muestra: Vec<_> = observaciones
         .iter()
         .take(max_muestra)
@@ -255,14 +269,8 @@ fn extraer_descubiertos(formato: Formato, contenido: &str, activo: &str) -> Vec<
             }
         }
         Formato::ZapJson => {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(contenido) {
-                if let Some(sitios) = v.get("site").and_then(|s| s.as_array()) {
-                    for s in sitios {
-                        if let Some(nombre) = s.get("@name").and_then(|n| n.as_str()) {
-                            agregar(nombre);
-                        }
-                    }
-                }
+            for activo in zap::descubiertos(contenido) {
+                agregar(&activo);
             }
         }
         _ => {}
@@ -285,25 +293,6 @@ struct Tecnologia {
     name: String,
     #[serde(default)]
     versions: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct InformeZap {
-    site: Vec<SitioZap>,
-}
-
-#[derive(Deserialize)]
-struct SitioZap {
-    #[serde(rename = "@name")]
-    nombre: String,
-    alerts: Vec<AlertaZap>,
-}
-
-#[derive(Deserialize)]
-struct AlertaZap {
-    pluginid: String,
-    alert: String,
-    riskcode: String,
 }
 
 /// Formato propio para revisiones aportadas por el analista:
@@ -411,6 +400,7 @@ fn leer_observaciones(
     contenido: &str,
     activo: &str,
     herramienta: &str,
+    alcance: Option<&AlcanceValidado>,
 ) -> io::Result<BTreeSet<String>> {
     let mut salida = BTreeSet::new();
     match formato {
@@ -448,16 +438,7 @@ fn leer_observaciones(
             salida.extend(katana::leer(contenido, activo)?);
         }
         Formato::ZapJson => {
-            for sitio in json::<InformeZap>(contenido)?.site {
-                if pertenece_al_activo(&sitio.nombre, activo) {
-                    for alerta in sitio.alerts {
-                        salida.insert(format!(
-                            "Regla {}: {} (riesgo {})",
-                            alerta.pluginid, alerta.alert, alerta.riskcode
-                        ));
-                    }
-                }
-            }
+            salida.extend(zap::leer(contenido, activo, alcance)?);
         }
         Formato::Nuclei => {
             salida.extend(nuclei::leer(contenido, activo)?);
@@ -521,6 +502,7 @@ mod pruebas {
             IdEvidencia::nuevo(1),
             "2026-01-01T00:00:00Z",
             5,
+            None,
         )
         .unwrap()
     }
@@ -605,6 +587,20 @@ mod pruebas {
                 .observacion
                 .contains("X-Content-Type-Options Header Missing")
         );
+        let zap_actual = importar_fixture(
+            "zap",
+            "http://127.0.0.1:3000",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/zap.json"
+            )),
+        );
+        assert!(
+            zap_actual
+                .evidencia
+                .observacion
+                .contains("X-Content-Type-Options Header Missing")
+        );
     }
 }
 
@@ -619,5 +615,6 @@ mod nuclei;
 pub(crate) mod rdap;
 mod subfinder;
 mod webanalyze;
+pub(crate) mod zap;
 
 pub(crate) mod operaciones;

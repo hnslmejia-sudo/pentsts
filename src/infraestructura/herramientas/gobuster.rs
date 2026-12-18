@@ -8,6 +8,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     capacidad: Capacidad::Cli,
     descripcion: "Gobuster en modo directorios con lista de palabras configurada; se omite si hay exclusiones.",
     formato: Formato::Gobuster,
+    habilitada_por_defecto: true,
     respeta_exclusiones: false,
     requiere_url: true,
     agrupa_rutas: true,

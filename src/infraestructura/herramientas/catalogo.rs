@@ -12,6 +12,9 @@ pub struct DefinicionHerramienta {
     pub capacidad: Capacidad,
     pub descripcion: &'static str,
     pub formato: Formato,
+    /// Si es `false`, la herramienta queda fuera del plan por defecto y solo se
+    /// incluye cuando el usuario la habilita explícitamente en `herramientas.toml`.
+    pub habilitada_por_defecto: bool,
     /// Si es `false` y el alcance tiene exclusiones, la operación se omite
     /// porque la herramienta no ofrece controles suficientes en esta integración.
     pub respeta_exclusiones: bool,
@@ -33,6 +36,7 @@ pub const HERRAMIENTAS: &[DefinicionHerramienta] = &[
     super::nuclei::DEFINICION,
     super::ffuf::DEFINICION,
     super::gobuster::DEFINICION,
+    super::zap::DEFINICION,
 ];
 
 pub fn definicion(clave: &str) -> Option<&'static DefinicionHerramienta> {

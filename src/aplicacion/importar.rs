@@ -84,6 +84,7 @@ pub fn ejecutar_revision(
                 IdEvidencia::nuevo(tarea.id.valor()),
                 fecha,
                 solicitud.max_muestra,
+                Some(&validado),
             )
             .map_err(|causa| causa.to_string())?;
             registro.evidencias.push(resumen.evidencia.clone());

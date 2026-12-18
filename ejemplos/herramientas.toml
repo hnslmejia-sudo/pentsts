@@ -2,7 +2,7 @@
 # Copia este archivo como `herramientas.toml` en el directorio actual o en el
 # directorio de configuración del usuario (en Windows: %APPDATA%\pentsts\herramientas.toml).
 # Cada herramienta usa programa y argumentos separados (sin shell).
-# Marcadores disponibles: {url}, {url_fuzz}, {host}, {puerto}, {dominio}, {salida}, {recursos}.
+# Marcadores disponibles: {url}, {url_fuzz}, {host}, {puerto}, {dominio}, {salida}, {recursos}, {zap_home}, {zap_plan}.
 
 [ajustes]
 # Operaciones simultáneas (1..=4). Se recomienda 1 para reducir carga y ruido.
@@ -75,3 +75,49 @@ ruta = "gobuster"
 argumentos = ["dir", "-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-q", "-o", "{salida}", "--no-error", "-t", "5"]
 timeout_segundos = 300
 limite_salida_bytes = 1048576
+
+[herramientas."zap"]
+# Opcional (opt-in). Requiere una instalación externa de OWASP ZAP con Java y
+# los add-ons de Automation Framework, Spider, Passive Scanner y Report Generation.
+# Por defecto queda deshabilitada para no alterar el flujo habitual.
+habilitada = false
+# Usa la ruta de zap.sh (Linux/macOS) o zap.bat (Windows). Para lanzar el JAR:
+# ruta = "java" y añade ["-jar", "<ruta>/zap.jar", ...] al inicio de argumentos.
+ruta = "zap.sh"
+modo = "pasivo" # pasivo | activo (el modo activo requiere autorización expresa)
+argumentos = ["-cmd", "-silent", "-dir", "{zap_home}", "-autorun", "{zap_plan}"]
+argumentos_version = ["-version"]
+timeout_segundos = 600
+limite_salida_bytes = 1048576
+
+# Autenticación opcional. Los secretos se leen de variables de entorno y nunca
+# se escriben en el TOML ni en el plan YAML guardado.
+# [herramientas."zap".autenticacion]
+# tipo = "form" # form | json | http
+# login_page_url = "https://ejemplo.test/login"
+# login_request_url = "https://ejemplo.test/login"
+# # Marcadores {usuario} y {password} se sustituyen por referencias ${VARIABLE}.
+# cuerpo_login = "username={usuario}&password={password}"
+# usuario_env = "PENTSTS_ZAP_USER"
+# password_env = "PENTSTS_ZAP_PASS"
+# regex_conectado = "dashboard"
+# regex_desconectado = "login"
+
+# Importación opcional de OpenAPI. Usa exactamente uno de archivo o url; si se
+# indica url, pentsts la descarga dentro del alcance y ZAP usa apiFile.
+# [herramientas."zap".openapi]
+# archivo = "openapi.json"
+# url = "https://ejemplo.test/openapi.json"
+# target_url = "https://ejemplo.test"
+# max_mensajes = 100
+
+# Importación opcional de GraphQL. Si se omite schema_url/schema_archivo, ZAP
+# hace introspección en endpoint. Si se indica url, pentsts la descarga y ZAP
+# usa schemaFile.
+# [herramientas."zap".graphql]
+# endpoint = "https://ejemplo.test/graphql"
+# schema_url = "https://ejemplo.test/schema.graphql"
+# schema_archivo = "schema.graphql"
+# max_mensajes = 100
+# max_query_depth = 3
+# max_args_depth = 2

@@ -15,6 +15,15 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     }
 }
 
+$InstallRoot = Split-Path -Parent $InstallDir
+$JreDir = Join-Path $InstallRoot "jre"
+$ZapDir = Join-Path $InstallRoot "zap"
+$ZapVersion = "2.17.1"
+$ZapSize = 304366443
+$JreSha256 = "739d8f2fd286dc2736d55cc8c9260980baefd275ad48cda242335bb0f08e0795"
+$JreUrl = "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip"
+$ZapUrl = "https://github.com/zaproxy/zaproxy/releases/download/v$ZapVersion/ZAP_${ZapVersion}_Crossplatform.zip"
+
 $base = if ($Version -eq "latest") {
     "https://github.com/hnslmejia-sudo/pentsts/releases/latest/download"
 } else {
@@ -29,12 +38,20 @@ function Descargar-ConReintentos {
     if ($null -ne $curl) {
         $ultimoCodigo = 1
         for ($intento = 1; $intento -le 6; $intento++) {
-            & $curl.Source --fail --location --silent --show-error --connect-timeout 30 --speed-time 60 --speed-limit 1024 --continue-at - --output $Destino $Url 2>$null
+            $argumentos = @(
+                "--fail", "--location", "--silent", "--show-error",
+                "--connect-timeout", "30", "--speed-time", "60", "--speed-limit", "1024",
+                "--output", $Destino, $Url
+            )
+            if (Test-Path -LiteralPath $Destino) {
+                $argumentos = @("--continue-at", "-") + $argumentos
+            }
+            & $curl.Source @argumentos 2>$null
             $ultimoCodigo = $LASTEXITCODE
             if ($ultimoCodigo -eq 0) { return }
             if ($ultimoCodigo -eq 33) {
                 # El archivo parcial no se puede reanudar; reiniciar la descarga.
-                Remove-Item -Force $Destino -ErrorAction SilentlyContinue
+                Remove-Item -Force -LiteralPath $Destino -ErrorAction SilentlyContinue
             }
             if ($intento -lt 6) { Start-Sleep -Seconds ([Math]::Min(10, $intento * 2)) }
         }
@@ -43,7 +60,7 @@ function Descargar-ConReintentos {
     $ultimoError = $null
     for ($intento = 1; $intento -le 4; $intento++) {
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destino -TimeoutSec 300 -ErrorAction Stop
+            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destino -TimeoutSec 600 -ErrorAction Stop
             return
         } catch {
             $ultimoError = $_
@@ -51,6 +68,36 @@ function Descargar-ConReintentos {
         }
     }
     throw "No se pudo descargar $Url tras 4 intentos: $ultimoError"
+}
+
+function Extraer-Zip {
+    param([string]$Zip, [string]$Destino)
+    if (Test-Path -LiteralPath $Destino) {
+        Remove-Item -Recurse -Force -LiteralPath $Destino
+    }
+    $extraido = $false
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Destino)
+        $extraido = $true
+    } catch {
+        $extraido = $false
+    }
+    if (-not $extraido) {
+        if (Test-Path -LiteralPath $Destino) {
+            Remove-Item -Recurse -Force -LiteralPath $Destino
+        }
+        New-Item -ItemType Directory -Force -Path $Destino | Out-Null
+        & tar.exe -xf $Zip -C $Destino
+        if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo extraer $Zip."
+        }
+    }
+}
+
+function Hash-Sha256 {
+    param([string]$Ruta)
+    (Get-FileHash -LiteralPath $Ruta -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 try {
@@ -63,48 +110,118 @@ try {
     Descargar-ConReintentos -Url "$base/$zipName" -Destino $zipPath
     Descargar-ConReintentos -Url "$base/$zipName.sha256" -Destino $shaPath
 
-    $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-    $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expected = ((Get-Content -LiteralPath $shaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+    $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($expected -ne $actual) {
         throw "La verificacion SHA256 del paquete fallo."
     }
 
     $extract = Join-Path $tmp "extract"
-    if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
-    # Expand-Archive de PowerShell 5.1 falla con algunas entradas de directorio
-    # generadas por zip; ZipFile y tar.exe manejan el archivo de forma estable.
-    $extraido = $false
-    try {
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extract)
-        $extraido = $true
-    } catch {
-        $extraido = $false
-    }
-    if (-not $extraido) {
-        if (-not (Test-Path $extract)) { New-Item -ItemType Directory -Force -Path $extract | Out-Null }
-        & tar.exe -xf $zipPath -C $extract
-        if ($LASTEXITCODE -ne 0) {
-            throw "No se pudo extraer el paquete descargado."
-        }
-    }
+    Extraer-Zip -Zip $zipPath -Destino $extract
     $exe = Get-ChildItem -Path $extract -Recurse -Filter "pentsts.exe" | Select-Object -First 1
     if ($null -eq $exe) {
         throw "El paquete no contiene pentsts.exe."
     }
     $origen = $exe.DirectoryName
-    if (-not (Test-Path (Join-Path $origen "herramientas\bin"))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $origen "herramientas\bin") -PathType Container)) {
         throw "El paquete no contiene la carpeta herramientas\bin."
     }
 
+    Write-Host "Descargando Java 17 portable..."
+    $jreZip = Join-Path $tmp "jre.zip"
+    Descargar-ConReintentos -Url $JreUrl -Destino $jreZip
+    if ((Hash-Sha256 $jreZip) -ne $JreSha256) {
+        throw "La verificacion SHA256 de Java 17 fallo."
+    }
+    $jreExtract = Join-Path $tmp "jre"
+    Extraer-Zip -Zip $jreZip -Destino $jreExtract
+    $javaExe = Get-ChildItem -Path $jreExtract -Recurse -Filter "java.exe" | Select-Object -First 1
+    if ($null -eq $javaExe) {
+        throw "El paquete de Java no contiene java.exe."
+    }
+    $origenJre = Split-Path -Parent (Split-Path -Parent $javaExe.FullName)
+
+    Write-Host "Descargando OWASP ZAP $ZapVersion..."
+    $zapZip = Join-Path $tmp "zap.zip"
+    Descargar-ConReintentos -Url $ZapUrl -Destino $zapZip
+    if ((Get-Item -LiteralPath $zapZip).Length -ne $ZapSize) {
+        throw "El paquete de ZAP esta incompleto o tiene un tamano inesperado."
+    }
+    $zapExtract = Join-Path $tmp "zap"
+    Extraer-Zip -Zip $zapZip -Destino $zapExtract
+    $zapJar = Get-ChildItem -Path $zapExtract -Recurse -Filter "zap-*.jar" | Select-Object -First 1
+    if ($null -eq $zapJar) {
+        throw "El paquete de ZAP no contiene zap-*.jar."
+    }
+    $origenZap = $zapJar.DirectoryName
+    if (-not (Test-Path -LiteralPath (Join-Path $origenZap "plugin") -PathType Container)) {
+        throw "El paquete de ZAP no contiene la carpeta plugin."
+    }
+
     $padre = Split-Path -Parent $InstallDir
-    if (-not (Test-Path $padre)) {
+    if (-not (Test-Path -LiteralPath $padre)) {
         New-Item -ItemType Directory -Force -Path $padre | Out-Null
     }
-    if (Test-Path $InstallDir) {
-        Remove-Item -Recurse -Force $InstallDir
+    foreach ($viejo in @($InstallDir, $JreDir, $ZapDir)) {
+        if (Test-Path -LiteralPath $viejo) {
+            Remove-Item -Recurse -Force -LiteralPath $viejo
+        }
     }
-    Copy-Item -Recurse -Force $origen $InstallDir
+    Copy-Item -Recurse -Force -LiteralPath $origen -Destination $InstallDir
+    Copy-Item -Recurse -Force -LiteralPath $origenJre -Destination $JreDir
+    Copy-Item -Recurse -Force -LiteralPath $origenZap -Destination $ZapDir
+
+    $configDir = Join-Path $env:APPDATA "pentsts"
+    New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+    $herramientasToml = Join-Path $configDir "herramientas.toml"
+    if (Test-Path -LiteralPath $herramientasToml) {
+        Copy-Item -LiteralPath $herramientasToml -Destination ($herramientasToml + ".bak") -Force
+    }
+    $javaToml = ((Join-Path $JreDir "bin\java.exe") -replace "\\", "/")
+    $jarToml = ((Join-Path $ZapDir $zapJar.Name) -replace "\\", "/")
+    $config = @"
+# Configuracion portable de pentsts con OWASP ZAP habilitado (modo pasivo).
+[ajustes]
+concurrencia = 1
+pausa_entre_operaciones_ms = 250
+
+[herramientas."zap"]
+habilitada = true
+ruta = "$javaToml"
+modo = "pasivo"
+argumentos = [
+  "-jar", "$jarToml",
+  "-cmd", "-silent", "-dir", "{zap_home}", "-autorun", "{zap_plan}"
+]
+argumentos_version = [
+  "-jar", "$jarToml",
+  "-version"
+]
+timeout_segundos = 600
+limite_salida_bytes = 1048576
+
+# Para modo activo cambia modo = "pasivo" por modo = "activo".
+# Autenticacion opcional (secretos por variables de entorno):
+# [herramientas."zap".autenticacion]
+# tipo = "form"
+# login_page_url = "https://ejemplo.test/login"
+# login_request_url = "https://ejemplo.test/login"
+# cuerpo_login = "username={usuario}&password={password}"
+# usuario_env = "PENTSTS_ZAP_USER"
+# password_env = "PENTSTS_ZAP_PASS"
+#
+# OpenAPI y GraphQL opcionales:
+# [herramientas."zap".openapi]
+# archivo = "openapi.json"
+# max_mensajes = 100
+#
+# [herramientas."zap".graphql]
+# endpoint = "https://ejemplo.test/graphql"
+# max_mensajes = 100
+# max_query_depth = 3
+# max_args_depth = 2
+"@
+    [System.IO.File]::WriteAllText($herramientasToml, $config, (New-Object System.Text.UTF8Encoding($false)))
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $partes = @()
@@ -120,9 +237,13 @@ try {
     Write-Host ""
     Write-Host "Instalado en: $InstallDir"
     Write-Host "Herramientas: $(Join-Path $InstallDir 'herramientas\bin')"
+    Write-Host "Java portable: $(Join-Path $JreDir 'bin\java.exe')"
+    Write-Host "ZAP portable: $(Join-Path $ZapDir $zapJar.Name)"
+    Write-Host "Configuracion: $herramientasToml"
+    & (Join-Path $InstallDir "pentsts.exe") --version
     Write-Host "Abre una terminal nueva y ejecuta: pentsts --version"
 } finally {
-    if (Test-Path $tmp) {
-        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $tmp) {
+        Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
     }
 }
