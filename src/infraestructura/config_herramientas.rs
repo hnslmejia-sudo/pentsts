@@ -53,11 +53,12 @@ impl Default for AjustesGenerales {
 
 /// Autenticación opcional para ZAP. Los valores sensibles nunca se escriben en
 /// el TOML ni en el plan guardado: solo se indican los nombres de las variables
-/// de entorno que contienen usuario y contraseña.
+/// de entorno. Para `bearer`/`jwt` se usa `token_env`; para `form`, `json` o
+/// `http` se usan `usuario_env` y `password_env`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConfigAutenticacionZap {
-    /// `form`, `json` o `http`.
+    /// `form`, `json`, `http` o `bearer` (`jwt` como alias de `bearer`).
     pub tipo: String,
     pub login_page_url: Option<String>,
     pub login_request_url: Option<String>,
@@ -70,6 +71,8 @@ pub struct ConfigAutenticacionZap {
     pub usuario_env: String,
     /// Nombre de la variable de entorno que contiene la contraseña.
     pub password_env: String,
+    /// Nombre de la variable de entorno que contiene el token JWT/Bearer.
+    pub token_env: String,
     pub regex_conectado: Option<String>,
     pub regex_desconectado: Option<String>,
 }
@@ -118,6 +121,8 @@ pub struct ConfigHerramienta {
     pub openapi: Option<ConfigOpenApiZap>,
     /// Solo para `zap`.
     pub graphql: Option<ConfigGraphqlZap>,
+    /// Solo para `zap`: URLs semilla adicionales que se añaden al contexto.
+    pub semillas: Option<Vec<String>>,
     pub timeout_segundos: Option<u64>,
     pub limite_salida_bytes: Option<usize>,
     /// Versión mínima esperada (por ejemplo "1.6.0"). Si se indica, se verifica con --version.
@@ -143,6 +148,7 @@ pub struct HerramientaResuelta {
     pub autenticacion: Option<ConfigAutenticacionZap>,
     pub openapi: Option<ConfigOpenApiZap>,
     pub graphql: Option<ConfigGraphqlZap>,
+    pub semillas: Vec<String>,
     pub timeout_segundos: u64,
     pub limite_salida_bytes: usize,
     pub version_minima: Option<String>,
@@ -255,15 +261,19 @@ impl ConfigHerramientas {
         if clave != "zap"
             && (parcial.autenticacion.is_some()
                 || parcial.openapi.is_some()
-                || parcial.graphql.is_some())
+                || parcial.graphql.is_some()
+                || parcial.semillas.is_some())
         {
             return Err(ErrorConfigHerramientas::ConfiguracionInvalida(format!(
-                "{clave}: autenticacion/openapi/graphql solo están soportados por zap"
+                "{clave}: autenticacion/openapi/graphql/semillas solo están soportados por zap"
             )));
         }
         let autenticacion = match parcial.autenticacion {
             Some(mut auth) => {
                 auth.tipo = auth.tipo.trim().to_ascii_lowercase();
+                if auth.tipo == "jwt" {
+                    auth.tipo = "bearer".into();
+                }
                 validar_autenticacion_zap(clave, &auth)?;
                 Some(auth)
             }
@@ -282,6 +292,16 @@ impl ConfigHerramientas {
                 Some(graphql)
             }
             None => None,
+        };
+        let semillas = match parcial.semillas {
+            Some(semillas) => {
+                validar_semillas_zap(clave, &semillas)?;
+                semillas
+                    .into_iter()
+                    .map(|semilla| semilla.trim().to_owned())
+                    .collect()
+            }
+            None => Vec::new(),
         };
         let modo = if clave == "zap" {
             let valor = parcial
@@ -334,6 +354,7 @@ impl ConfigHerramientas {
             autenticacion,
             openapi,
             graphql,
+            semillas,
             timeout_segundos: parcial
                 .timeout_segundos
                 .unwrap_or_else(|| timeout_por_defecto(clave)),
@@ -365,11 +386,19 @@ fn validar_autenticacion_zap(
     let error = |motivo: String| {
         ErrorConfigHerramientas::ConfiguracionInvalida(format!("{clave}.autenticacion: {motivo}"))
     };
-    if !matches!(auth.tipo.as_str(), "form" | "json" | "http") {
+    if !matches!(auth.tipo.as_str(), "form" | "json" | "http" | "bearer") {
         return Err(error(format!(
-            "tipo inválido '{}'; usa form, json o http",
+            "tipo inválido '{}'; usa form, json, http o bearer",
             auth.tipo
         )));
+    }
+    if auth.tipo == "bearer" {
+        if !nombre_variable_entorno_valido(auth.token_env.trim()) {
+            return Err(error(
+                "token_env debe ser un nombre de variable de entorno válido".into(),
+            ));
+        }
+        return Ok(());
     }
     if !nombre_variable_entorno_valido(auth.usuario_env.trim()) {
         return Err(error(
@@ -495,6 +524,28 @@ fn validar_graphql_zap(
     Ok(())
 }
 
+fn validar_semillas_zap(clave: &str, semillas: &[String]) -> Result<(), ErrorConfigHerramientas> {
+    let error = |motivo: String| {
+        ErrorConfigHerramientas::ConfiguracionInvalida(format!("{clave}.semillas: {motivo}"))
+    };
+    if semillas.len() > 100 {
+        return Err(error("no puede declarar más de 100 URLs semilla".into()));
+    }
+    for (indice, semilla) in semillas.iter().enumerate() {
+        let valor = semilla.trim();
+        if valor.is_empty() {
+            return Err(error(format!("la URL semilla {} está vacía", indice + 1)));
+        }
+        if !url_http_valida(valor) {
+            return Err(error(format!(
+                "la URL semilla {} debe ser una URL HTTP/HTTPS",
+                indice + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Sustituye marcadores `{url}`, `{host}`, `{puerto}`, `{dominio}`, `{salida}` y `{recursos}`
 /// dentro de cada argumento, sin pasar por un shell.
 pub fn sustituir_argumentos(
@@ -597,12 +648,20 @@ pub fn ejemplo_toml() -> String {
                 "# Autenticación opcional (los secretos se leen de variables de entorno):\n",
             );
             salida.push_str("# [herramientas.\"zap\".autenticacion]\n");
+            salida.push_str("# tipo = \"bearer\" # bearer (alias jwt) | form | json | http\n");
+            salida.push_str("# token_env = \"PENTSTS_ZAP_TOKEN\"\n");
+            salida.push_str("#\n");
+            salida.push_str("# [herramientas.\"zap\".autenticacion]\n");
             salida.push_str("# tipo = \"form\" # form | json | http\n");
             salida.push_str("# login_page_url = \"{url}\"\n");
             salida.push_str("# login_request_url = \"{url}/login\"\n");
             salida.push_str("# cuerpo_login = \"username={usuario}&password={password}\"\n");
             salida.push_str("# usuario_env = \"PENTSTS_ZAP_USER\"\n");
             salida.push_str("# password_env = \"PENTSTS_ZAP_PASS\"\n\n");
+            salida.push_str(
+                "# URLs semilla adicionales opcionales dentro del alcance (APIs sin enlaces):\n",
+            );
+            salida.push_str("# semillas = [\"{url}/items\", \"{url}/ordenes\"]\n\n");
             salida.push_str(
                 "# Importación opcional de OpenAPI (archivo local o url descargada por pentsts):\n",
             );
@@ -693,6 +752,71 @@ mod pruebas {
         assert!(config.resolver("zap").is_err());
         let mut config = ConfigHerramientas::por_defecto();
         config.herramientas.get_mut("httpx").unwrap().modo = Some("activo".into());
+        assert!(config.resolver("httpx").is_err());
+    }
+
+    #[test]
+    fn zap_valida_autenticacion_bearer_y_aliases() {
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("zap").unwrap().autenticacion = Some(ConfigAutenticacionZap {
+            tipo: " BEARER ".into(),
+            token_env: "PENTSTS_ZAP_TOKEN".into(),
+            ..Default::default()
+        });
+        let resuelta = config.resolver("zap").unwrap();
+        let auth = resuelta.autenticacion.unwrap();
+        assert_eq!(auth.tipo, "bearer");
+        assert_eq!(auth.token_env, "PENTSTS_ZAP_TOKEN");
+
+        config.herramientas.get_mut("zap").unwrap().autenticacion = Some(ConfigAutenticacionZap {
+            tipo: "JWT".into(),
+            token_env: "PENTSTS_JWT".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            config.resolver("zap").unwrap().autenticacion.unwrap().tipo,
+            "bearer"
+        );
+
+        config.herramientas.get_mut("zap").unwrap().autenticacion = Some(ConfigAutenticacionZap {
+            tipo: "bearer".into(),
+            ..Default::default()
+        });
+        assert!(config.resolver("zap").is_err());
+
+        config.herramientas.get_mut("zap").unwrap().autenticacion = Some(ConfigAutenticacionZap {
+            tipo: "bearer".into(),
+            token_env: "MAL NOMBRE".into(),
+            ..Default::default()
+        });
+        assert!(config.resolver("zap").is_err());
+    }
+
+    #[test]
+    fn zap_valida_semillas_adicionales() {
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("zap").unwrap().semillas = Some(vec![
+            " https://ejemplo.test/api/v2/items ".into(),
+            "https://ejemplo.test/api/v2/ordenes".into(),
+        ]);
+        let resuelta = config.resolver("zap").unwrap();
+        assert_eq!(
+            resuelta.semillas,
+            vec![
+                "https://ejemplo.test/api/v2/items",
+                "https://ejemplo.test/api/v2/ordenes"
+            ]
+        );
+
+        config.herramientas.get_mut("zap").unwrap().semillas = Some(vec!["no-es-una-url".into()]);
+        assert!(config.resolver("zap").is_err());
+
+        config.herramientas.get_mut("zap").unwrap().semillas = Some(vec!["".into()]);
+        assert!(config.resolver("zap").is_err());
+
+        let mut config = ConfigHerramientas::por_defecto();
+        config.herramientas.get_mut("httpx").unwrap().semillas =
+            Some(vec!["https://ejemplo.test/api".into()]);
         assert!(config.resolver("httpx").is_err());
     }
 

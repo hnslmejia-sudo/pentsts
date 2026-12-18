@@ -34,7 +34,7 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
 /// activo de la tarea ZAP y como URL semilla del contexto.
 pub(crate) fn url_contexto(alcance: &Alcance) -> Option<String> {
     let mut base = crate::dominio::url_http(&alcance.objetivo)?;
-    let ruta = base.path().trim_end_matches('/').to_owned();
+    let ruta = base.path().to_owned();
     let ruta = if ruta.is_empty() { "/" } else { ruta.as_str() };
     base.set_path(ruta);
     base.set_query(None);
@@ -152,6 +152,7 @@ pub(crate) fn exclude_paths(alcance: &Alcance) -> Vec<String> {
     salida
 }
 
+#[derive(Debug)]
 pub(crate) struct AutenticacionZapPlan {
     pub(crate) tipo: String,
     pub(crate) login_page_url: Option<String>,
@@ -190,9 +191,18 @@ pub(crate) struct OpcionesPlanZap<'a> {
     pub(crate) autenticacion: Option<&'a AutenticacionZapPlan>,
     pub(crate) openapi: Option<&'a OpenApiZapPlan>,
     pub(crate) graphql: Option<&'a GraphqlZapPlan>,
+    pub(crate) semillas: &'a [String],
 }
 
 const USUARIO_ZAP: &str = "pentsts-user";
+
+/// Segundos máximos que el propio plan de ZAP puede durar. Se reserva margen
+/// para el arranque de la JVM, la generación del informe y el cierre del
+/// proceso antes de que venza el timeout de pentsts.
+fn presupuesto_plan_segundos(timeout_segundos: u64) -> u64 {
+    let reserva = (timeout_segundos / 6).clamp(15, 90);
+    timeout_segundos.saturating_sub(reserva).max(5)
+}
 
 /// Genera un plan de Automation Framework para ZAP. El plan no contiene
 /// credenciales: referencia variables de entorno y escapa todas las cadenas
@@ -204,17 +214,30 @@ pub(crate) fn generar_plan_yaml(opciones: &OpcionesPlanZap<'_>) -> Result<String
         "activo" => true,
         otro => return Err(format!("Modo de ZAP inválido: {otro}")),
     };
-    let max_duration = opciones.timeout_segundos.saturating_sub(5).max(1);
-    let minutos = max_duration.div_ceil(60).max(1);
+    let max_duration = presupuesto_plan_segundos(opciones.timeout_segundos);
+    // Deja al menos un minuto para spider, passive scan y el informe antes de
+    // que el barrido activo consuma el presupuesto restante.
+    let minutos_activo = (max_duration.saturating_sub(120) / 60).max(1);
+    let max_rule_duration = minutos_activo.min(2);
     let report_dir = opciones.report_dir.to_string_lossy();
     let contexto =
         url_plan_contexto(opciones.alcance).unwrap_or_else(|| opciones.activo.to_owned());
     let auth = opciones.autenticacion;
 
     let mut yaml = String::new();
-    yaml.push_str("env:\n  contexts:\n    - name: \"pentsts\"\n      urls:\n        - ");
-    yaml.push_str(&yaml_cadena(&contexto));
-    yaml.push('\n');
+    yaml.push_str("env:\n  contexts:\n    - name: \"pentsts\"\n      urls:\n");
+    let mut urls_contexto = vec![contexto.clone()];
+    for semilla in opciones.semillas {
+        let semilla = semilla.trim();
+        if !semilla.is_empty() && !urls_contexto.iter().any(|url| url == semilla) {
+            urls_contexto.push(semilla.to_owned());
+        }
+    }
+    for url in &urls_contexto {
+        yaml.push_str("        - ");
+        yaml.push_str(&yaml_cadena(url));
+        yaml.push('\n');
+    }
     let include = include_paths(opciones.alcance);
     if !include.is_empty() {
         yaml.push_str("      includePaths:\n");
@@ -308,7 +331,7 @@ pub(crate) fn generar_plan_yaml(opciones: &OpcionesPlanZap<'_>) -> Result<String
         yaml.push_str(&format!("      user: \"{USUARIO_ZAP}\"\n"));
     }
     yaml.push_str(&format!(
-        "      maxDuration: {minutos}\n      maxDepth: 5\n      maxChildren: 10\n      threadCount: 1\n      postForm: false\n      processForm: false\n      logoutAvoidance: true\n"
+        "      maxDuration: 1\n      maxDepth: 5\n      maxChildren: 10\n      threadCount: 1\n      postForm: false\n      processForm: false\n      logoutAvoidance: true\n"
     ));
     if let Some(openapi) = opciones.openapi {
         yaml.push_str("  - type: openapi\n    parameters:\n");
@@ -340,15 +363,14 @@ pub(crate) fn generar_plan_yaml(opciones: &OpcionesPlanZap<'_>) -> Result<String
         ));
     }
     yaml.push_str("  - type: passiveScan-config\n    parameters:\n      scanOnlyInScope: true\n      maxAlertsPerRule: 10\n");
-    yaml.push_str("  - type: passiveScan-wait\n    parameters:\n");
-    yaml.push_str(&format!("      maxDuration: {minutos}\n"));
+    yaml.push_str("  - type: passiveScan-wait\n    parameters:\n      maxDuration: 1\n");
     if activo {
         yaml.push_str("  - type: activeScan\n    parameters:\n      context: \"pentsts\"\n");
         if auth.is_some() {
             yaml.push_str(&format!("      user: \"{USUARIO_ZAP}\"\n"));
         }
         yaml.push_str(&format!(
-            "      maxRuleDurationInMins: {minutos}\n      maxScanDurationInMins: {minutos}\n      defaultStrength: \"Low\"\n      defaultThreshold: \"Medium\"\n      delayInMs: 250\n      threadPerHost: 1\n      maxAlertsPerRule: 10\n"
+            "      maxRuleDurationInMins: {max_rule_duration}\n      maxScanDurationInMins: {minutos_activo}\n      defaultStrength: \"Low\"\n      defaultThreshold: \"Low\"\n      delayInMs: 250\n      threadPerHost: 1\n      maxAlertsPerRule: 10\n"
         ));
     }
     yaml.push_str("  - type: report\n    parameters:\n      template: \"traditional-json\"\n");
@@ -551,6 +573,7 @@ mod pruebas {
             autenticacion: None,
             openapi: None,
             graphql: None,
+            semillas: &[],
         }
     }
 
@@ -571,6 +594,73 @@ mod pruebas {
             url_contexto(&con_puerto).as_deref(),
             Some("http://ejemplo.test/")
         );
+    }
+
+    #[test]
+    fn url_contexto_conserva_la_barra_final_del_objetivo() {
+        let mut con_barra = alcance();
+        con_barra.objetivo = "https://ejemplo.test/app/inicio/".into();
+        assert_eq!(
+            url_contexto(&con_barra).as_deref(),
+            Some("https://ejemplo.test/app/inicio/")
+        );
+        assert_eq!(
+            url_plan_contexto(&con_barra).as_deref(),
+            Some("https://ejemplo.test/app/inicio/")
+        );
+    }
+
+    #[test]
+    fn plan_siembra_conserva_barra_final_en_api() {
+        let alcance = Alcance {
+            objetivo: "https://api.ejemplo.test/api/v2/".into(),
+            dominios: vec!["api.ejemplo.test".into()],
+            rutas: vec!["/".into()],
+            exclusiones: vec![],
+        };
+        let yaml = generar_plan_yaml(&opciones(
+            &alcance,
+            "pasivo",
+            Path::new("/tmp/salida"),
+            "tarea-1.salida",
+        ))
+        .unwrap();
+        assert!(yaml.contains("      urls:\n        - \"https://api.ejemplo.test/api/v2/\"\n"));
+        assert!(yaml.contains("      url: \"https://api.ejemplo.test/api/v2/\"\n"));
+    }
+
+    #[test]
+    fn plan_incluye_semillas_extra_sin_duplicados() {
+        let alcance = Alcance {
+            objetivo: "https://api.ejemplo.test/api/v2/".into(),
+            dominios: vec!["api.ejemplo.test".into()],
+            rutas: vec!["/api/v2".into()],
+            exclusiones: vec![],
+        };
+        let semillas = vec![
+            "https://api.ejemplo.test/api/v2/items".to_owned(),
+            "https://api.ejemplo.test/api/v2/".to_owned(),
+            "https://api.ejemplo.test/api/v2/items".to_owned(),
+        ];
+        let mut opciones = opciones(
+            &alcance,
+            "pasivo",
+            Path::new("/tmp/salida"),
+            "tarea-1.salida",
+        );
+        opciones.semillas = &semillas;
+        let yaml = generar_plan_yaml(&opciones).unwrap();
+        assert_eq!(
+            yaml.matches("https://api.ejemplo.test/api/v2/items")
+                .count(),
+            1
+        );
+        assert_eq!(
+            yaml.matches("        - \"https://api.ejemplo.test/api/v2/\"\n")
+                .count(),
+            1
+        );
+        assert!(yaml.contains("        - \"https://api.ejemplo.test/api/v2/items\"\n"));
     }
 
     #[test]
@@ -641,8 +731,25 @@ mod pruebas {
         .unwrap();
         assert!(yaml.contains("type: activeScan"));
         assert!(yaml.contains("defaultStrength: \"Low\""));
+        assert!(yaml.contains("defaultThreshold: \"Low\""));
         assert!(yaml.contains("threadPerHost: 1"));
         assert!(yaml.contains("delayInMs: 250"));
+    }
+
+    #[test]
+    fn plan_reserva_tiempo_para_spider_y_reporte() {
+        let alcance = alcance();
+        let yaml = generar_plan_yaml(&opciones(
+            &alcance,
+            "activo",
+            Path::new("/tmp/salida"),
+            "tarea-1.salida",
+        ))
+        .unwrap();
+        assert!(yaml.contains("    maxDuration: 510\n"));
+        assert!(yaml.contains("      maxScanDurationInMins: 6\n"));
+        assert!(yaml.contains("      maxRuleDurationInMins: 2\n"));
+        assert!(yaml.contains("      maxDuration: 1\n"));
     }
 
     #[test]

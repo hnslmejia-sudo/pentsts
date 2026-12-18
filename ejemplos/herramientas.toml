@@ -90,8 +90,18 @@ argumentos_version = ["-version"]
 timeout_segundos = 600
 limite_salida_bytes = 1048576
 
+# URLs semilla adicionales opcionales (deben estar dentro del alcance). Útiles
+# para APIs JSON que no enlazan sus endpoints desde la raíz.
+# semillas = ["https://ejemplo.test/api/v2/items", "https://ejemplo.test/api/v2/ordenes"]
+
 # Autenticación opcional. Los secretos se leen de variables de entorno y nunca
 # se escriben en el TOML ni en el plan YAML guardado.
+# Token JWT/Bearer (recomendado para APIs con Authorization: Bearer ...):
+# [herramientas."zap".autenticacion]
+# tipo = "bearer" # bearer (alias jwt) | form | json | http
+# token_env = "PENTSTS_ZAP_TOKEN"
+#
+# Login por formulario/JSON (form | json | http):
 # [herramientas."zap".autenticacion]
 # tipo = "form" # form | json | http
 # login_page_url = "https://ejemplo.test/login"

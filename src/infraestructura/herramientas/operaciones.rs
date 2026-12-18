@@ -122,9 +122,10 @@ pub(crate) fn preparar_trabajo_cli(
             .ok_or_else(|| "El nombre de salida de ZAP debe terminar en .json".to_owned())?;
         let modo = resuelta.modo.as_deref().unwrap_or("pasivo");
         let autenticacion = match &resuelta.autenticacion {
-            Some(auth) => Some(preparar_autenticacion_zap(auth, alcance, &mut entorno)?),
+            Some(auth) => preparar_autenticacion_zap(auth, alcance, &mut entorno)?,
             None => None,
         };
+        let semillas = preparar_semillas_zap(&resuelta.semillas, alcance)?;
         let directorio_definiciones = temporal.path().join("pentsts-definiciones");
         let openapi = match &resuelta.openapi {
             Some(openapi) => Some(preparar_openapi_zap(
@@ -152,6 +153,7 @@ pub(crate) fn preparar_trabajo_cli(
             autenticacion: autenticacion.as_ref(),
             openapi: openapi.as_ref(),
             graphql: graphql.as_ref(),
+            semillas: &semillas,
         };
         let plan = super::zap::generar_plan_yaml(&opciones_plan)?;
         let plan_nombre = format!("tarea-{}.zap-plan.yaml", tarea.id.valor());
@@ -218,11 +220,56 @@ fn leer_variable_entorno(nombre: &str) -> Result<String, String> {
     Ok(valor)
 }
 
+fn valor_cabecera_bearer(token: &str) -> String {
+    let token = token.trim();
+    if token
+        .get(..7)
+        .is_some_and(|prefijo| prefijo.eq_ignore_ascii_case("bearer "))
+    {
+        token.to_owned()
+    } else {
+        format!("Bearer {token}")
+    }
+}
+
+fn preparar_autenticacion_bearer_zap(
+    auth: &ConfigAutenticacionZap,
+    alcance: &AlcanceValidado,
+    entorno: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let token_env = auth.token_env.trim().to_owned();
+    let token = leer_variable_entorno(&token_env)?;
+    if token.chars().any(char::is_control) {
+        return Err(format!(
+            "La variable de entorno {token_env} contiene caracteres de control no válidos para una cabecera HTTP"
+        ));
+    }
+    let url = alcance
+        .url_objetivo()
+        .ok_or_else(|| "Objetivo inválido para la autenticación Bearer de ZAP".to_owned())?;
+    let host = url
+        .host_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "El objetivo no tiene host para ZAP_AUTH_HEADER_SITE".to_owned())?;
+    entorno.push((
+        "ZAP_AUTH_HEADER_VALUE".to_owned(),
+        valor_cabecera_bearer(&token),
+    ));
+    entorno.push(("ZAP_AUTH_HEADER".to_owned(), "Authorization".to_owned()));
+    entorno.push(("ZAP_AUTH_HEADER_SITE".to_owned(), host));
+    Ok(())
+}
+
 fn preparar_autenticacion_zap(
     auth: &ConfigAutenticacionZap,
     alcance: &AlcanceValidado,
     entorno: &mut Vec<(String, String)>,
-) -> Result<super::zap::AutenticacionZapPlan, String> {
+) -> Result<Option<super::zap::AutenticacionZapPlan>, String> {
+    let tipo = auth.tipo.trim().to_ascii_lowercase();
+    if matches!(tipo.as_str(), "bearer" | "jwt") {
+        preparar_autenticacion_bearer_zap(auth, alcance, entorno)?;
+        return Ok(None);
+    }
     let usuario_env = auth.usuario_env.trim().to_owned();
     let password_env = auth.password_env.trim().to_owned();
     let usuario = leer_variable_entorno(&usuario_env)?;
@@ -256,7 +303,7 @@ fn preparar_autenticacion_zap(
     let cuerpo_login = cuerpo_login
         .replace("{usuario}", &format!("${{{usuario_env}}}"))
         .replace("{password}", &format!("${{{password_env}}}"));
-    Ok(super::zap::AutenticacionZapPlan {
+    Ok(Some(super::zap::AutenticacionZapPlan {
         tipo,
         login_page_url: auth
             .login_page_url
@@ -278,7 +325,28 @@ fn preparar_autenticacion_zap(
         password_env,
         regex_conectado: auth.regex_conectado.clone(),
         regex_desconectado: auth.regex_desconectado.clone(),
-    })
+    }))
+}
+
+fn preparar_semillas_zap(
+    semillas: &[String],
+    alcance: &AlcanceValidado,
+) -> Result<Vec<String>, String> {
+    let mut salida = Vec::new();
+    for semilla in semillas {
+        let valor = semilla.trim();
+        if valor.is_empty() {
+            continue;
+        }
+        let validada = alcance
+            .validar_url(valor, true)
+            .map_err(|e| format!("URL semilla de ZAP fuera de alcance ({valor}): {e}"))?;
+        let texto = validada.to_string();
+        if !salida.contains(&texto) {
+            salida.push(texto);
+        }
+    }
+    Ok(salida)
 }
 
 fn descargar_recurso_zap(url: &url::Url) -> Result<Vec<u8>, String> {
@@ -751,5 +819,78 @@ mod pruebas {
         let alcance = alcance_para(objetivo);
         assert_eq!(longitud_respuesta_comodin(&url, &alcance), None);
         hilo.join().unwrap();
+    }
+
+    #[test]
+    fn bearer_inyecta_cabecera_en_entorno_sin_plan_de_contexto() {
+        let nombre = format!(
+            "PENTSTS_TEST_TOKEN_{}_{}",
+            std::process::id(),
+            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+        );
+        // SAFETY: el nombre es único para esta prueba y se elimina al terminar;
+        // no se comparte con otras pruebas del proceso.
+        unsafe { std::env::set_var(&nombre, "jwt-de-prueba") };
+        let auth = ConfigAutenticacionZap {
+            tipo: "bearer".into(),
+            token_env: nombre.clone(),
+            ..Default::default()
+        };
+        let alcance = alcance_para("https://api.ejemplo.test/api/v2/".into());
+        let mut entorno = Vec::new();
+        let plan = preparar_autenticacion_zap(&auth, &alcance, &mut entorno).unwrap();
+        unsafe { std::env::remove_var(&nombre) };
+        assert!(plan.is_none());
+        assert_eq!(
+            entorno,
+            vec![
+                (
+                    "ZAP_AUTH_HEADER_VALUE".to_owned(),
+                    "Bearer jwt-de-prueba".to_owned()
+                ),
+                ("ZAP_AUTH_HEADER".to_owned(), "Authorization".to_owned()),
+                (
+                    "ZAP_AUTH_HEADER_SITE".to_owned(),
+                    "api.ejemplo.test".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn semillas_se_validan_en_alcance_y_sin_duplicados() {
+        let alcance = alcance_para("http://127.0.0.1:18080/api/v2/".into());
+        let semillas = vec![
+            "http://127.0.0.1:18080/api/v2/items".to_owned(),
+            "http://127.0.0.1:18080/api/v2/items".to_owned(),
+        ];
+        assert_eq!(
+            preparar_semillas_zap(&semillas, &alcance).unwrap(),
+            vec!["http://127.0.0.1:18080/api/v2/items"]
+        );
+        let fuera = vec!["https://otro.test/api/v2/items".to_owned()];
+        assert!(preparar_semillas_zap(&fuera, &alcance).is_err());
+    }
+
+    #[test]
+    fn bearer_conserva_prefijo_y_falla_si_falta_la_variable() {
+        assert_eq!(valor_cabecera_bearer("jwt"), "Bearer jwt");
+        assert_eq!(valor_cabecera_bearer("Bearer jwt"), "Bearer jwt");
+        assert_eq!(valor_cabecera_bearer("bearer jwt"), "bearer jwt");
+        let nombre = format!(
+            "PENTSTS_TEST_TOKEN_FALTA_{}_{}",
+            std::process::id(),
+            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+        );
+        let auth = ConfigAutenticacionZap {
+            tipo: "bearer".into(),
+            token_env: nombre.clone(),
+            ..Default::default()
+        };
+        let alcance = alcance_para("https://api.ejemplo.test/api/v2/".into());
+        let mut entorno = Vec::new();
+        let error = preparar_autenticacion_zap(&auth, &alcance, &mut entorno).unwrap_err();
+        assert!(error.contains(&nombre));
+        assert!(entorno.is_empty());
     }
 }

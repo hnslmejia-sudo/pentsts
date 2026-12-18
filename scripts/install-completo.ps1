@@ -201,7 +201,13 @@ timeout_segundos = 600
 limite_salida_bytes = 1048576
 
 # Para modo activo cambia modo = "pasivo" por modo = "activo".
+# URLs semilla opcionales dentro del alcance (utiles para APIs JSON sin enlaces):
+# semillas = ["https://ejemplo.test/api/v2/items"]
 # Autenticacion opcional (secretos por variables de entorno):
+# [herramientas."zap".autenticacion]
+# tipo = "bearer" # bearer (alias jwt) | form | json | http
+# token_env = "PENTSTS_ZAP_TOKEN"
+#
 # [herramientas."zap".autenticacion]
 # tipo = "form"
 # login_page_url = "https://ejemplo.test/login"
