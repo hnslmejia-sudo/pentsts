@@ -30,26 +30,13 @@ pub(super) const DEFINICION: DefinicionHerramienta = DefinicionHerramienta {
     ],
 };
 
-/// Calcula la URL de activo para la tarea: la ruta autorizada más específica
-/// que contiene el objetivo. El plan usa además includePaths/excludePaths.
+/// URL normalizada del objetivo configurado, conservando su ruta. Se usa como
+/// activo de la tarea ZAP y como URL semilla del contexto.
 pub(crate) fn url_contexto(alcance: &Alcance) -> Option<String> {
-    let url = crate::dominio::url_http(&alcance.objetivo)?;
-    let ruta = alcance
-        .rutas
-        .iter()
-        .filter(|ruta| {
-            crate::dominio::es_ruta(ruta) && crate::dominio::contiene_ruta(ruta, url.path())
-        })
-        .max_by_key(|ruta| ruta.len())
-        .cloned()
-        .unwrap_or_else(|| "/".to_owned());
-    let ruta = if ruta == "/" {
-        "/".to_owned()
-    } else {
-        ruta.trim_end_matches('/').to_owned()
-    };
-    let mut base = url;
-    base.set_path(&ruta);
+    let mut base = crate::dominio::url_http(&alcance.objetivo)?;
+    let ruta = base.path().trim_end_matches('/').to_owned();
+    let ruta = if ruta.is_empty() { "/" } else { ruta.as_str() };
+    base.set_path(ruta);
     base.set_query(None);
     base.set_fragment(None);
     normalizar_puerto(&mut base);
@@ -64,15 +51,10 @@ fn normalizar_puerto(url: &mut url::Url) {
     }
 }
 
-/// Origen normalizado del objetivo para el contexto de ZAP. Las rutas
-/// autorizadas se aplican con includePaths.
+/// URL semilla del contexto de ZAP: el objetivo normalizado con su ruta, para
+/// que el spider empiece en el activo real y no en la raíz del dominio.
 pub(crate) fn url_plan_contexto(alcance: &Alcance) -> Option<String> {
-    let mut base = crate::dominio::url_http(&alcance.objetivo)?;
-    base.set_path("/");
-    base.set_query(None);
-    base.set_fragment(None);
-    normalizar_puerto(&mut base);
-    Some(base.to_string())
+    url_contexto(alcance)
 }
 
 fn escapar_regex(texto: &str) -> String {
@@ -125,9 +107,6 @@ pub(crate) fn include_paths(alcance: &Alcance) -> Vec<String> {
         .map(String::as_str)
         .filter(|ruta| crate::dominio::es_ruta(ruta))
         .collect();
-    if rutas.iter().any(|ruta| *ruta == "/") {
-        return Vec::new();
-    }
     let mut salida: Vec<String> = rutas
         .into_iter()
         .map(|ruta| patron_ruta("any", host, ruta))
@@ -324,6 +303,7 @@ pub(crate) fn generar_plan_yaml(opciones: &OpcionesPlanZap<'_>) -> Result<String
 
     yaml.push_str("jobs:\n");
     yaml.push_str("  - type: spider\n    parameters:\n      context: \"pentsts\"\n");
+    yaml.push_str(&format!("      url: {}\n", yaml_cadena(&contexto)));
     if auth.is_some() {
         yaml.push_str(&format!("      user: \"{USUARIO_ZAP}\"\n"));
     }
@@ -575,14 +555,14 @@ mod pruebas {
     }
 
     #[test]
-    fn url_contexto_normaliza_puerto_y_ruta_autorizada() {
+    fn url_contexto_conserva_la_ruta_del_objetivo() {
         assert_eq!(
             url_contexto(&alcance()).as_deref(),
-            Some("https://ejemplo.test/app")
+            Some("https://ejemplo.test/app/inicio")
         );
         assert_eq!(
             url_plan_contexto(&alcance()).as_deref(),
-            Some("https://ejemplo.test/")
+            Some("https://ejemplo.test/app/inicio")
         );
         let mut con_puerto = alcance();
         con_puerto.objetivo = "http://ejemplo.test:80/".into();
@@ -591,6 +571,28 @@ mod pruebas {
             url_contexto(&con_puerto).as_deref(),
             Some("http://ejemplo.test/")
         );
+    }
+
+    #[test]
+    fn plan_siembra_la_ruta_del_objetivo_y_conserva_el_alcance_raiz() {
+        let alcance = Alcance {
+            objetivo: "https://api.ejemplo.test/api/v2".into(),
+            dominios: vec!["api.ejemplo.test".into()],
+            rutas: vec!["/".into()],
+            exclusiones: vec![],
+        };
+        let yaml = generar_plan_yaml(&opciones(
+            &alcance,
+            "pasivo",
+            Path::new("/tmp/salida"),
+            "tarea-1.salida",
+        ))
+        .unwrap();
+        assert!(yaml.contains("      urls:\n        - \"https://api.ejemplo.test/api/v2\"\n"));
+        assert!(yaml.contains("      url: \"https://api.ejemplo.test/api/v2\"\n"));
+        assert!(!yaml.contains("        - \"https://api.ejemplo.test/\"\n"));
+        assert!(yaml.contains("includePaths:"));
+        assert!(yaml.contains("^https?://api\\\\.ejemplo\\\\.test"));
     }
 
     #[test]

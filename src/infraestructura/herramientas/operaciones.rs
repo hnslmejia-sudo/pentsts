@@ -447,7 +447,8 @@ fn preparar_graphql_zap(
 }
 
 /// Detecta respuestas comodin (por ejemplo una SPA que devuelve 200 para
-/// cualquier ruta) para que Gobuster pueda excluir esa longitud y no fallar.
+/// cualquier ruta o una API que devuelve 401/403 con un cuerpo constante para
+/// rutas inexistentes) para que Gobuster pueda excluir esa longitud y no fallar.
 fn longitud_respuesta_comodin(url: &url::Url, alcance: &AlcanceValidado) -> Option<usize> {
     let mut sonda = url.clone();
     let base = url.path().trim_end_matches('/');
@@ -462,16 +463,22 @@ fn longitud_respuesta_comodin(url: &url::Url, alcance: &AlcanceValidado) -> Opti
     let cliente = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .user_agent("pentsts/0.5 (+https://github.com/hnslmejia-sudo/pentsts)")
+        .user_agent(format!(
+            "pentsts/{} (+https://github.com/hnslmejia-sudo/pentsts)",
+            env!("CARGO_PKG_VERSION")
+        ))
         .timeout(Duration::from_secs(8))
         .build()
         .ok()?;
     let respuesta = cliente.get(sonda).send().ok()?;
-    if !respuesta.status().is_success() {
+    // Un 404 es el comportamiento normal de Gobuster para rutas inexistentes.
+    // Cualquier otro estado (200, 401, 403, redirecciones...) se trata como
+    // comodín si su longitud es estable y se excluye antes de lanzar Gobuster.
+    if respuesta.status() == reqwest::StatusCode::NOT_FOUND {
         return None;
     }
     let bytes = respuesta.bytes().ok()?;
-    if bytes.is_empty() || bytes.len() > 5_000_000 {
+    if bytes.len() > 5_000_000 {
         return None;
     }
     Some(bytes.len())
@@ -688,5 +695,61 @@ pub(crate) fn ejecutar_trabajo(mut trabajo: Trabajo, pausa: Duration) -> Resulta
         estado,
         motivo,
         salida: Some(salida),
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::dominio::Alcance;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn alcance_para(objetivo: String) -> AlcanceValidado {
+        AlcanceValidado::nuevo(Alcance {
+            objetivo,
+            dominios: vec!["127.0.0.1".into()],
+            rutas: vec!["/".into()],
+            exclusiones: vec![],
+        })
+        .unwrap()
+    }
+
+    fn servir_una_respuesta(
+        estado: &'static str,
+        cuerpo: impl Into<String>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let cuerpo = cuerpo.into();
+        let servidor = TcpListener::bind("127.0.0.1:0").unwrap();
+        let direccion = servidor.local_addr().unwrap();
+        let hilo = std::thread::spawn(move || {
+            let (mut conexion, _) = servidor.accept().unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = conexion.read(&mut buffer);
+            let respuesta = format!(
+                "HTTP/1.1 {estado}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+                cuerpo.len()
+            );
+            let _ = conexion.write_all(respuesta.as_bytes());
+        });
+        (format!("http://{direccion}/api/v2"), hilo)
+    }
+
+    #[test]
+    fn detecta_comodin_con_401_y_longitud_constante() {
+        let (objetivo, hilo) = servir_una_respuesta("401 Unauthorized", "x".repeat(71));
+        let url = url::Url::parse(&objetivo).unwrap();
+        let alcance = alcance_para(objetivo);
+        assert_eq!(longitud_respuesta_comodin(&url, &alcance), Some(71));
+        hilo.join().unwrap();
+    }
+
+    #[test]
+    fn no_trata_el_404_como_comodin() {
+        let (objetivo, hilo) = servir_una_respuesta("404 Not Found", "no existe".to_owned());
+        let url = url::Url::parse(&objetivo).unwrap();
+        let alcance = alcance_para(objetivo);
+        assert_eq!(longitud_respuesta_comodin(&url, &alcance), None);
+        hilo.join().unwrap();
     }
 }
