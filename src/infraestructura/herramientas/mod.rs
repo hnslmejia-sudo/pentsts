@@ -18,6 +18,7 @@ pub const CATALOGO: &[(&str, Formato)] = &[
     ("subfinder", Formato::DominiosPorLinea),
     ("httpx", Formato::Httpx),
     ("naabu", Formato::Naabu),
+    ("nmap", Formato::NmapXml),
     ("testssl.sh", Formato::RevisionJson),
     ("katana", Formato::Katana),
     ("burp-community", Formato::RevisionJson),
@@ -431,6 +432,9 @@ fn leer_observaciones(
         Formato::Naabu => {
             salida.extend(naabu::leer(contenido, activo)?);
         }
+        Formato::NmapXml => {
+            salida.extend(nmap::leer(contenido, activo)?);
+        }
         Formato::Gobuster => {
             salida.extend(gobuster::leer(contenido, activo)?);
         }
@@ -566,6 +570,26 @@ mod pruebas {
                 .contains("Puerto abierto registrado por Naabu: 8080/tcp en 127.0.0.1")
         );
 
+        let nmap = importar_fixture(
+            "nmap",
+            "127.0.0.1",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/nmap.xml"
+            )),
+        );
+        assert!(
+            nmap.evidencia
+                .observacion
+                .contains("Servicio identificado por Nmap: 443/tcp abierto en 127.0.0.1 — https")
+        );
+        assert!(nmap.evidencia.observacion.contains("versión: 1.25.0"));
+        assert!(
+            nmap.evidencia
+                .observacion
+                .contains("confianza de identificación: 10/10")
+        );
+
         let gobuster = importar_fixture("gobuster", activo, b"admin (Status: 301) [Size: 0]\n");
         assert!(
             gobuster
@@ -611,6 +635,7 @@ pub(crate) mod http_head;
 mod httpx;
 mod katana;
 mod naabu;
+mod nmap;
 mod nuclei;
 pub(crate) mod rdap;
 mod subfinder;

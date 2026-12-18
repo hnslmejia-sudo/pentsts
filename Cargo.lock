@@ -1264,13 +1264,14 @@ checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
 name = "pentsts"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "clap",
  "ctrlc",
  "directories",
  "keyring",
  "reqwest",
+ "roxmltree",
  "rpassword",
  "serde",
  "serde_json",
@@ -1538,6 +1539,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

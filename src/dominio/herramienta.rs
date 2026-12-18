@@ -8,6 +8,7 @@ pub enum Formato {
     DominiosPorLinea,
     Httpx,
     Naabu,
+    NmapXml,
     Katana,
     Nuclei,
     FfufJson,

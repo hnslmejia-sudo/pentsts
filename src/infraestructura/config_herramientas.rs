@@ -18,7 +18,7 @@ pub const CONCURRENCIA_MAXIMA: usize = 4;
 /// enumeración y fuzzing reciben más margen que las comprobaciones puntuales.
 pub fn timeout_por_defecto(clave: &str) -> u64 {
     match clave {
-        "nuclei" | "ffuf" | "gobuster" => 300,
+        "nuclei" | "ffuf" | "gobuster" | "nmap" => 300,
         "subfinder" | "naabu" => 120,
         "zap" => 600,
         _ => TIMEOUT_DEFECTO_SEGUNDOS,
@@ -676,6 +676,26 @@ pub fn ejemplo_toml() -> String {
             salida.push_str("# max_args_depth = 2\n\n");
             continue;
         }
+        if definicion.clave == "nmap" {
+            salida.push_str("# Opcional (opt-in). Requiere una instalación externa de Nmap; no se empaqueta en las releases.\n");
+            salida.push_str("habilitada = false\n");
+            salida.push_str("ruta = \"nmap\"\n");
+            let args = definicion
+                .argumentos_por_defecto
+                .iter()
+                .map(|a| format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            salida.push_str(&format!("argumentos = [{args}]\n"));
+            salida.push_str(&format!(
+                "timeout_segundos = {}\n",
+                timeout_por_defecto(definicion.clave)
+            ));
+            salida.push_str(&format!(
+                "limite_salida_bytes = {LIMITE_SALIDA_DEFECTO}\n\n"
+            ));
+            continue;
+        }
         salida.push_str("habilitada = true\n");
         if definicion.clave == "http-head" {
             salida.push_str("# Comprobación interna; no necesita ejecutable.\n\n");
@@ -711,16 +731,17 @@ mod pruebas {
     #[test]
     fn por_defecto_resuelve_todo_el_catalogo_habilitado() {
         let config = ConfigHerramientas::por_defecto();
-        assert_eq!(catalogo::claves().len(), 11);
+        assert_eq!(catalogo::claves().len(), 12);
         for clave in catalogo::claves() {
             let resuelta = config.resolver(clave).unwrap();
-            let esperada = clave != "zap";
+            let esperada = !matches!(clave, "zap" | "nmap");
             assert_eq!(
                 resuelta.habilitada, esperada,
                 "{clave}: habilitación por defecto inesperada"
             );
         }
         assert_eq!(config.resolver("httpx").unwrap().timeout_segundos, 60);
+        assert_eq!(config.resolver("nmap").unwrap().timeout_segundos, 300);
         assert_eq!(config.resolver("nuclei").unwrap().timeout_segundos, 300);
         assert_eq!(config.resolver("subfinder").unwrap().timeout_segundos, 120);
         assert_eq!(config.resolver("zap").unwrap().timeout_segundos, 600);
@@ -905,10 +926,10 @@ mod pruebas {
         assert_eq!(config.herramientas.len(), catalogo::claves().len());
         for clave in catalogo::claves() {
             let resuelta = config.resolver(clave).unwrap();
-            if clave == "zap" {
+            if matches!(clave, "zap" | "nmap") {
                 assert!(
                     !resuelta.habilitada,
-                    "zap debe quedar deshabilitada en el ejemplo"
+                    "{clave} debe quedar deshabilitada en el ejemplo"
                 );
             } else {
                 assert!(resuelta.habilitada, "{clave}");
@@ -961,5 +982,14 @@ mod pruebas {
         assert!(config.herramientas["gobuster"].habilitada.unwrap_or(false));
         assert_eq!(config.herramientas["zap"].habilitada, Some(false));
         assert_eq!(config.herramientas["zap"].modo.as_deref(), Some("pasivo"));
+        assert_eq!(config.herramientas["nmap"].habilitada, Some(false));
+        assert!(
+            config.herramientas["nmap"]
+                .argumentos
+                .as_ref()
+                .is_some_and(
+                    |args| args.contains(&"-oX".to_owned()) && args.contains(&"-sV".to_owned())
+                )
+        );
     }
 }

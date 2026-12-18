@@ -32,6 +32,7 @@ pub const HERRAMIENTAS: &[DefinicionHerramienta] = &[
     super::subfinder::DEFINICION,
     super::httpx::DEFINICION,
     super::naabu::DEFINICION,
+    super::nmap::DEFINICION,
     super::katana::DEFINICION,
     super::nuclei::DEFINICION,
     super::ffuf::DEFINICION,

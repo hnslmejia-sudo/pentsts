@@ -18,11 +18,16 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 $InstallRoot = Split-Path -Parent $InstallDir
 $JreDir = Join-Path $InstallRoot "jre"
 $ZapDir = Join-Path $InstallRoot "zap"
+$NmapDir = Join-Path $InstallRoot "nmap"
 $ZapVersion = "2.17.1"
 $ZapSize = 304366443
+$NmapVersion = "7.92"
+$NmapSize = 22892266
 $JreSha256 = "739d8f2fd286dc2736d55cc8c9260980baefd275ad48cda242335bb0f08e0795"
+$NmapSha256 = "b54c54d4b478cad19567a504c7c6b7230dfd80acd881dc2e9015a628a3efa71e"
 $JreUrl = "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip"
 $ZapUrl = "https://github.com/zaproxy/zaproxy/releases/download/v$ZapVersion/ZAP_${ZapVersion}_Crossplatform.zip"
+$NmapUrl = "https://nmap.org/dist/nmap-$NmapVersion-win32.zip"
 
 $base = if ($Version -eq "latest") {
     "https://github.com/hnslmejia-sudo/pentsts/releases/latest/download"
@@ -158,11 +163,33 @@ try {
         throw "El paquete de ZAP no contiene la carpeta plugin."
     }
 
+    Write-Host "Descargando Nmap $NmapVersion portable..."
+    $nmapZip = Join-Path $tmp "nmap.zip"
+    Descargar-ConReintentos -Url $NmapUrl -Destino $nmapZip
+    if ((Get-Item -LiteralPath $nmapZip).Length -ne $NmapSize) {
+        throw "El paquete de Nmap esta incompleto o tiene un tamano inesperado."
+    }
+    if ((Hash-Sha256 $nmapZip) -ne $NmapSha256) {
+        throw "La verificacion SHA256 de Nmap fallo."
+    }
+    $nmapExtract = Join-Path $tmp "nmap"
+    Extraer-Zip -Zip $nmapZip -Destino $nmapExtract
+    $nmapExe = Get-ChildItem -Path $nmapExtract -Recurse -Filter "nmap.exe" | Select-Object -First 1
+    if ($null -eq $nmapExe) {
+        throw "El paquete de Nmap no contiene nmap.exe."
+    }
+    $origenNmap = $nmapExe.DirectoryName
+    foreach ($requerido in @("nmap-service-probes", "nmap-services", "nmap-payloads")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $origenNmap $requerido) -PathType Leaf)) {
+            throw "El paquete de Nmap no contiene $requerido."
+        }
+    }
+
     $padre = Split-Path -Parent $InstallDir
     if (-not (Test-Path -LiteralPath $padre)) {
         New-Item -ItemType Directory -Force -Path $padre | Out-Null
     }
-    foreach ($viejo in @($InstallDir, $JreDir, $ZapDir)) {
+    foreach ($viejo in @($InstallDir, $JreDir, $ZapDir, $NmapDir)) {
         if (Test-Path -LiteralPath $viejo) {
             Remove-Item -Recurse -Force -LiteralPath $viejo
         }
@@ -170,6 +197,7 @@ try {
     Copy-Item -Recurse -Force -LiteralPath $origen -Destination $InstallDir
     Copy-Item -Recurse -Force -LiteralPath $origenJre -Destination $JreDir
     Copy-Item -Recurse -Force -LiteralPath $origenZap -Destination $ZapDir
+    Copy-Item -Recurse -Force -LiteralPath $origenNmap -Destination $NmapDir
 
     $configDir = Join-Path $env:APPDATA "pentsts"
     New-Item -ItemType Directory -Force -Path $configDir | Out-Null
@@ -179,8 +207,9 @@ try {
     }
     $javaToml = ((Join-Path $JreDir "bin\java.exe") -replace "\\", "/")
     $jarToml = ((Join-Path $ZapDir $zapJar.Name) -replace "\\", "/")
+    $nmapToml = ((Join-Path $NmapDir "nmap.exe") -replace "\\", "/")
     $config = @"
-# Configuracion portable de pentsts con OWASP ZAP habilitado (modo pasivo).
+# Configuracion portable de pentsts con OWASP ZAP y Nmap habilitados.
 [ajustes]
 concurrencia = 1
 pausa_entre_operaciones_ms = 250
@@ -198,6 +227,13 @@ argumentos_version = [
   "-version"
 ]
 timeout_segundos = 600
+limite_salida_bytes = 1048576
+
+[herramientas."nmap"]
+habilitada = true
+ruta = "$nmapToml"
+argumentos = ["-sT", "-sV", "--version-light", "-Pn", "-n", "--top-ports", "100", "-T3", "--host-timeout", "240s", "-oX", "-", "{host}"]
+timeout_segundos = 300
 limite_salida_bytes = 1048576
 
 # Para modo activo cambia modo = "pasivo" por modo = "activo".
@@ -245,6 +281,7 @@ limite_salida_bytes = 1048576
     Write-Host "Herramientas: $(Join-Path $InstallDir 'herramientas\bin')"
     Write-Host "Java portable: $(Join-Path $JreDir 'bin\java.exe')"
     Write-Host "ZAP portable: $(Join-Path $ZapDir $zapJar.Name)"
+    Write-Host "Nmap portable: $(Join-Path $NmapDir 'nmap.exe')"
     Write-Host "Configuracion: $herramientasToml"
     & (Join-Path $InstallDir "pentsts.exe") --version
     Write-Host "Abre una terminal nueva y ejecuta: pentsts --version"

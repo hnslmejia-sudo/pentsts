@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<nmaprun scanner="nmap" args="nmap -sT -sV --version-light -Pn -n --top-ports 100 -T3 -oX - 127.0.0.1" start="1766080000" startstr="Fri Dec 18 17:00:00 2026" version="7.95" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="100" services="1-1024"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<host starttime="1766080000" endtime="1766080012">
+<status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+<hostname name="127.0.0.1" type="user"/>
+</hostnames>
+<ports>
+<extraports state="closed" count="98">
+<extrareasons reason="conn-refused" count="98" proto="tcp" ports="1-21,23-79"/>
+</extraports>
+<port protocol="tcp" portid="22">
+<state state="open" reason="syn-ack" reason_ttl="64"/>
+<service name="ssh" product="OpenSSH" version="9.6p1" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"/>
+</port>
+<port protocol="tcp" portid="443">
+<state state="open" reason="syn-ack" reason_ttl="64"/>
+<service name="https" product="nginx" version="1.25.0" extrainfo="Ubuntu" method="probed" conf="10">
+<cpe>cpe:/a:nginx:nginx:1.25.0</cpe>
+</service>
+</port>
+<port protocol="tcp" portid="8080">
+<state state="closed" reason="conn-refused" reason_ttl="64"/>
+<service name="http-proxy" method="table" conf="3"/>
+</port>
+<port protocol="tcp" portid="8443">
+<state state="open" reason="syn-ack" reason_ttl="64"/>
+</port>
+</ports>
+<times srtt="1234" rttvar="567" to="100000"/>
+</host>
+<runstats>
+<finished time="1766080012" timestr="Fri Dec 18 17:00:12 2026" elapsed="12.34" summary="Nmap done" exit="success"/>
+<hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

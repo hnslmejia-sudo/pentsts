@@ -2,7 +2,7 @@
 
 `pentsts` es una CLI en Rust para revisar la seguridad de una URL dentro de un **alcance autorizado**. En su flujo principal, `pentsts run` planifica las comprobaciones, ejecuta las herramientas externas configuradas, captura y guarda sus salidas, las convierte en evidencias, las analiza y genera un informe completo o parcial. También conserva la importación de informes locales mediante `pentsts run --manifest`.
 
-Las herramientas externas se ejecutan con **programa y argumentos separados (sin shell)**, con timeout, límite de salida, cancelación y terminación del árbol de procesos. El flujo autónomo incluye por defecto las 10 comprobaciones que se ejecutan realmente (2 internas y 8 herramientas empaquetadas); las ausentes, deshabilitadas o incompatibles con exclusiones quedan reflejadas en la sección de cobertura del informe. OWASP ZAP es una integración opcional (opt-in) que no altera el flujo habitual hasta que se habilita en `herramientas.toml`.
+Las herramientas externas se ejecutan con **programa y argumentos separados (sin shell)**, con timeout, límite de salida, cancelación y terminación del árbol de procesos. El flujo autónomo incluye por defecto las 10 comprobaciones que se ejecutan realmente (2 internas y 8 herramientas empaquetadas); las ausentes, deshabilitadas o incompatibles con exclusiones quedan reflejadas en la sección de cobertura del informe. OWASP ZAP y Nmap son integraciones opcionales (opt-in) que no alteran el flujo habitual hasta que se habilitan en `herramientas.toml`.
 
 ## Instalación
 
@@ -14,7 +14,7 @@ No necesitas instalar Rust ni compiladores. Las releases publicadas por el workf
 - 51 plantillas curadas de Nuclei (`recursos/nuclei-templates`: 48 plantillas oficiales de exposición/misconfiguración/tecnologías más 3 propias: `directory-listing.yaml`, `dotenv-exposure.yaml` y `robots-txt.yaml`), el catálogo `technologies.json` de webanalyze y una lista de palabras común para `ffuf`/`gobuster`.
 - `pentsts` detecta automáticamente `herramientas/bin` junto al ejecutable (o en el directorio padre) y no requiere editar rutas. También puedes forzar la ubicación con la variable de entorno `PENTSTS_HERRAMIENTAS`.
 
-Instalación en Windows x64 (PowerShell 5.1 o posterior): descarga el paquete completo y verifica SHA256, instala `pentsts.exe` + `herramientas/` en `%LOCALAPPDATA%\pentsts\app`, descarga Java 17 y OWASP ZAP 2.17.1 portables en `%LOCALAPPDATA%\pentsts\jre` y `%LOCALAPPDATA%\pentsts\zap`, genera `%APPDATA%\pentsts\herramientas.toml` con ZAP habilitado en modo pasivo y añade el directorio de `pentsts` al `PATH` del usuario:
+Instalación en Windows x64 (PowerShell 5.1 o posterior): descarga el paquete completo y verifica SHA256, instala `pentsts.exe` + `herramientas/` en `%LOCALAPPDATA%\pentsts\app`, descarga Java 17, OWASP ZAP 2.17.1 y Nmap 7.92 portables en `%LOCALAPPDATA%\pentsts\jre`, `%LOCALAPPDATA%\pentsts\zap` y `%LOCALAPPDATA%\pentsts\nmap` (con verificación de tamaño/SHA256), genera `%APPDATA%\pentsts\herramientas.toml` con ZAP en modo pasivo y Nmap habilitados y añade el directorio de `pentsts` al `PATH` del usuario:
 
 ~~~powershell
 & {
@@ -67,6 +67,7 @@ El binario de `pentsts` no necesita Rust en tiempo de ejecución. Las herramient
 | `pentsts` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` | Binario precompilado o `cargo install` |
 | `http-head`, `whois-rdap` | Comprobaciones internas (sin instalación adicional) | Internas | Internas |
 | `httpx`, `nuclei`, `katana`, `subfinder`, `ffuf`, `gobuster`, `webanalyze`, `naabu` | **Incluidos en el paquete** (`herramientas/bin`), habilitados por defecto | **Incluidos en el paquete** (`herramientas/bin`) | **Incluidos en el paquete** (`herramientas/bin`) |
+| `nmap` | Instalado por el instalador completo (no va dentro del zip; destino `%LOCALAPPDATA%\pentsts\nmap`) y habilitado en `herramientas.toml` | Opcional: instalación externa en `PATH` o `ruta` configurada | Opcional: instalación externa |
 
 El flujo autónomo ejecuta 10 comprobaciones: `http-head` y `whois-rdap` internas más las 8 herramientas incluidas. No requiere instalar integraciones externas adicionales. Los clientes HTTP internos usan `rustls`; no necesitan OpenSSL del sistema para `pentsts`.
 
@@ -82,7 +83,7 @@ Si instalaste el paquete completo no necesitas copiar `ejemplos/herramientas.tom
 `pentsts run` sin `--manifest`:
 
 1. Valida el alcance y las exclusiones del objetivo.
-2. Carga la configuración de herramientas y planifica las 10 comprobaciones activas por defecto (más ZAP si se habilitó explícitamente).
+2. Carga la configuración de herramientas y planifica las 10 comprobaciones activas por defecto (más ZAP o Nmap si se habilitaron explícitamente).
 3. Ejecuta las operaciones CLI/API/internas (respetando concurrencia, pausa, timeouts y límites de salida) y omite las deshabilitadas, las que no aplican al objetivo o las incompatibles con exclusiones, dejando el motivo.
 4. Guarda por operación herramienta, versión, argumentos redactados, fechas, duración, estado, código de salida y referencias a stdout/stderr/archivo de resultado.
 5. Convierte las salidas en evidencias, analiza, valida y sintetiza; los resultados de escáneres quedan como observaciones sujetas a validación.
@@ -158,16 +159,16 @@ limite_salida_bytes = 1048576
 
 | Campo | Uso |
 | --- | --- |
-| `habilitada` | Activa o desactiva la operación. Si se omite, queda activa por defecto salvo ZAP, que es opt-in y solo se incluye con `habilitada = true`. |
+| `habilitada` | Activa o desactiva la operación. Si se omite, queda activa por defecto salvo ZAP y Nmap, que son opt-in y solo se incluyen con `habilitada = true`. |
 | `ruta` | Programa o ruta del ejecutable; si se omite se usa la clave de la herramienta. |
 | `argumentos` | Lista de argumentos separados. Si se omite se usan los predeterminados del catálogo. Se sustituyen `{url}`, `{url_fuzz}` (URL base con `/FUZZ`), `{host}`, `{puerto}`, `{dominio}`, `{salida}`, `{recursos}` (carpeta `herramientas/` empaquetada), `{zap_home}` (directorio temporal de ZAP) y `{zap_plan}` (plan YAML generado) sin pasar por un shell. |
 | `argumentos_version` | Argumentos separados para consultar la versión. Por defecto `--version`; ZAP usa `-version`. Si se lanza ZAP con `java -jar`, configura aquí la lista correspondiente. |
 | `modo` | Solo para `zap`: `pasivo` (por defecto) o `activo`. El modo activo debe habilitarse de forma explícita y solo sobre objetivos con autorización expresa. |
-| `timeout_segundos` | Tiempo máximo de la operación (por defecto 60; 120 para subfinder/naabu; 300 para nuclei/ffuf/gobuster; 600 para zap). Al vencer se termina el árbol de procesos. |
+| `timeout_segundos` | Tiempo máximo de la operación (por defecto 60; 120 para subfinder/naabu; 300 para nmap/nuclei/ffuf/gobuster; 600 para zap). Al vencer se termina el árbol de procesos. |
 | `limite_salida_bytes` | Máximo guardado de stdout/stderr (por defecto 1048576); el resto se drena para evitar bloqueos y se marca salida truncada. |
 | `version_minima` | Versión mínima esperada; se verifica con los argumentos de versión y, si no se puede comprobar o es menor, la operación se omite como incompatible. |
 
-El archivo de ejemplo completo incluye las 10 comprobaciones activas por defecto y la sección opcional de ZAP (deshabilitada); las claves retiradas (`testssl.sh`, `nikto`, SQLMap, Metasploit, CVSS, Wappalyzer, Burp, Dradis/PwnDoc) ya no forman parte del catálogo ni del flujo automatizado.
+El archivo de ejemplo completo incluye las 10 comprobaciones activas por defecto y las secciones opcionales de Nmap y ZAP (deshabilitadas); las claves retiradas (`testssl.sh`, `nikto`, SQLMap, Metasploit, CVSS, Wappalyzer, Burp, Dradis/PwnDoc) ya no forman parte del catálogo ni del flujo automatizado.
 
 Los argumentos guardados en la ejecución se redactan (contraseñas, tokens, claves, cookies, etc.). Los procesos no se ejecutan mediante shell.
 
@@ -181,13 +182,14 @@ Los argumentos guardados en la ejecución se redactan (contraseñas, tokens, cla
 | `subfinder` | CLI | Enumeración pasiva de subdominios por dominio; no aplica a IP. |
 | `httpx` | CLI | httpx de ProjectDiscovery con salida JSONL. |
 | `naabu` | CLI | Naabu 2.8.0 sobre el host con escaneo TCP connect (sin privilegios ni Npcap), top 100 puertos, salida JSONL. |
+| `nmap` | CLI (opt-in) | Nmap sobre el host con escaneo TCP connect sin privilegios (`-sT`), detección de servicios/versiones (`-sV --version-light`), `-Pn -n`, top 100 puertos y salida XML oficial (`-oX -`). |
 | `katana` | CLI | Descubrimiento de rutas; se omite si el alcance tiene exclusiones. |
 | `nuclei` | CLI | Nuclei con plantillas curadas de exposición/misconfiguración/tecnologías y salida JSONL; se omite con exclusiones. |
 | `ffuf` | CLI | ffuf con la lista común incluida y límites conservadores (`-t 2 -rate 20 -timeout 5 -fc 404 -ac`); se omite con exclusiones. |
 | `gobuster` | CLI | Gobuster en modo directorios con la lista común incluida y 5 hilos; detecta respuestas comodín (incluidas 401/403) y añade `--exclude-length`; se omite con exclusiones. |
 | `zap` | CLI (opt-in) | OWASP ZAP mediante Automation Framework; por defecto modo pasivo (spider + passive scan) y modo activo solo con `modo = "activo"`; soporta autenticación Bearer/JWT, login form/json/http, OpenAPI, GraphQL y exclusiones mediante `includePaths`/`excludePaths`. |
 
-Las 10 claves activas por defecto se ejecutan por CLI, API o son comprobaciones internas; `zap` es una integración opcional que requiere una instalación externa. El resto de integraciones descartadas para el flujo automatizado (testssl.sh, Nikto, SQLMap, Metasploit, CVSS, Wappalyzer, Burp, Dradis y PwnDoc) quedan fuera como mejora futura. La ayuda de una herramienta no se considera una comprobación ejecutada.
+Las 10 claves activas por defecto se ejecutan por CLI, API o son comprobaciones internas; `zap` y `nmap` son integraciones opcionales que requieren una instalación externa y se activan explícitamente con `habilitada = true`. El resto de integraciones descartadas para el flujo automatizado (testssl.sh, Nikto, SQLMap, Metasploit, CVSS, Wappalyzer, Burp, Dradis y PwnDoc) quedan fuera como mejora futura. La ayuda de una herramienta no se considera una comprobación ejecutada.
 
 ### OWASP ZAP opcional (opt-in)
 
@@ -222,14 +224,31 @@ Ejecuta `pentsts run` con el token en el entorno del proceso: en PowerShell `$en
 - **Parser:** las alertas incluyen severidad y confianza declaradas por ZAP, CWE cuando existe y el número de instancias dentro del alcance; las instancias fuera del alcance se descartan. Las alertas quedan como hallazgos pendientes de validación y nunca se confirman automáticamente.
 - **Pendiente como mejora futura:** empaquetado de ZAP/JAR/Java en las releases; por ahora es una integración externa opt-in.
 
+### Nmap opcional (opt-in)
+
+`nmap` se ejecuta como herramienta CLI externa sobre el host del objetivo (no sobre rutas) y no está incluido en el zip de las releases. En Windows, el instalador completo (`scripts/install-completo.ps1`) descarga Nmap 7.92 portable con verificación de tamaño y SHA256 en `%LOCALAPPDATA%\pentsts\nmap` y deja `[herramientas."nmap"]` habilitado en `%APPDATA%\pentsts\herramientas.toml`; en otras instalaciones requiere `nmap` en `PATH` o indicado en `ruta`. Sin `habilitada = true` queda fuera del plan.
+
+~~~toml
+[herramientas."nmap"]
+habilitada = true
+ruta = "nmap"
+# Escaneo TCP connect sin privilegios, versiones y XML por stdout.
+argumentos = ["-sT", "-sV", "--version-light", "-Pn", "-n", "--top-ports", "100", "-T3", "--host-timeout", "240s", "-oX", "-", "{host}"]
+timeout_segundos = 300
+~~~
+
+- **Alcance:** solo se ejecuta si `habilitada = true` y se invoca contra `{host}` del objetivo. Por defecto se limita a los mismos 100 puertos más comunes que Naabu y añade `-Pn -n` para no depender de descubrimiento ICMP ni resolución inversa. Para ampliar puertos (`-p ...`) o intensidad, hazlo solo con autorización expresa y ajusta `timeout_segundos` en consecuencia.
+- **Salida y parser:** usa `-oX -` para emitir el XML oficial de Nmap por `stdout`. El parser lee `<host>`, `<status>`, `<address>`, `<ports>/<port>`, `<state state="open">` y `<service>`; registra solo puertos `open` (ignora `closed`, `filtered` y `open|filtered`) con observaciones como `Servicio identificado por Nmap: 443/tcp abierto en 203.0.113.10 — https (producto: nginx; versión: 1.25.0; confianza de identificación: 10/10; método: probed)`. Si el puerto no trae nombre de servicio, registra `Puerto abierto registrado por Nmap: 8443/tcp en ...`. La confianza `conf` de Nmap (0–10) se conserva como `confianza de identificación`.
+- **Importación:** el mismo XML puede importarse como informe local con `--manifest` usando la clave `nmap`.
+
 ### Parsers
 
-Se usan parsers para `http-head`, `whois-rdap`, `webanalyze`, `subfinder`, `httpx`, `naabu`, `katana`, `nuclei`, `ffuf`, `gobuster` y `zap`. Para salidas CLI cuyo formato estructurado no se reconoce se genera un resumen textual de las líneas informadas por la herramienta; los hallazgos de escáneres quedan como hipótesis sujetas a validación. Una herramienta que termina sin observaciones se reporta como “ejecutada sin hallazgos”, no como fallo.
+Se usan parsers para `http-head`, `whois-rdap`, `webanalyze`, `subfinder`, `httpx`, `naabu`, `nmap`, `katana`, `nuclei`, `ffuf`, `gobuster` y `zap`. Para salidas CLI cuyo formato estructurado no se reconoce se genera un resumen textual de las líneas informadas por la herramienta; los hallazgos de escáneres quedan como hipótesis sujetas a validación. Una herramienta que termina sin observaciones se reporta como “ejecutada sin hallazgos”, no como fallo.
 
 ## Alcance, exclusiones y seguridad
 
 - El objetivo, dominios, rutas y exclusiones se validan en la planificación y **antes de cada operación**.
-- Las redirecciones del HEAD interno no se siguen; si el destino queda fuera del alcance se registra como limitación. Las herramientas externas que no ofrecen controles suficientes para respetar exclusiones (katana, Nuclei, ffuf y Gobuster) se **omiten** cuando el alcance tiene exclusiones. `naabu` y `webanalyze` sí validan el alcance antes de ejecutarse. ZAP traduce las rutas y exclusiones a `includePaths`/`excludePaths` del contexto y el parser filtra cualquier instancia que quede fuera de `AlcanceValidado`.
+- Las redirecciones del HEAD interno no se siguen; si el destino queda fuera del alcance se registra como limitación. Las herramientas externas que no ofrecen controles suficientes para respetar exclusiones (katana, Nuclei, ffuf y Gobuster) se **omiten** cuando el alcance tiene exclusiones. `naabu` y `nmap` validan el alcance del host antes de ejecutarse; `nmap` es opt-in y su parser solo registra puertos abiertos del XML oficial. ZAP traduce las rutas y exclusiones a `includePaths`/`excludePaths` del contexto y el parser filtra cualquier instancia que quede fuera de `AlcanceValidado`.
 - Los activos descubiertos por las herramientas se registran en la sección `activos_descubiertos` (inventario) y no se mezclan con las limitaciones. No se programan comprobaciones automáticas adicionales sobre ellos; si están fuera de alcance se indica expresamente.
 - Los procesos se ejecutan con `programa` y lista de argumentos separados, sin shell. Se controlan stdout y stderr simultáneamente con lectores que drenan más allá del límite guardado para evitar bloqueos.
 - Al vencer el timeout o al recibir Ctrl+C se termina el árbol de procesos (`taskkill /T /F` en Windows; grupo de procesos en Unix) y se registra el estado correspondiente.
@@ -301,7 +320,7 @@ componente = "proxy_o_cdn"
 
 Para descartar una hipótesis usa `tipo = "descartar"` con `motivo`. Valores de `confianza` y `prioridad`: `Baja`, `Media`, `Alta`; de `severidad`: `Critica`, `Alta`, `Media`, `Baja`, `Informativa`; de `componente`: `aplicacion_publica`, `proxy_o_cdn`, `servidor_de_origen`. En el modo `--manifest` las evidencias se numeran según el orden de las fuentes en el archivo (la primera fuente es `evidencia-1`); en el modo autónomo siguen el orden del catálogo. Verifica los IDs en la primera ejecución antes de escribir decisiones.
 
-Formatos admitidos en importación: RDAP/WHOIS, Webanalyze JSON, dominios por línea (`subfinder`), httpx texto/JSONL, Naabu JSONL, Katana texto, Nuclei texto/JSONL, ffuf JSON, Gobuster y JSON de revisión de `http-head`. Solo se aceptan las 10 claves del catálogo actual.
+Formatos admitidos en importación: RDAP/WHOIS, Webanalyze JSON, dominios por línea (`subfinder`), httpx texto/JSONL, Naabu JSONL, XML de Nmap, Katana texto, Nuclei texto/JSONL, ffuf JSON, Gobuster, JSON de revisión de `http-head` y JSON de ZAP. Solo se aceptan las claves del catálogo actual.
 
 ## Pruebas y desarrollo
 
@@ -310,11 +329,11 @@ cargo test
 cargo build --locked
 ~~~
 
-La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herramienta ausente, versión incompatible, argumentos redactados), respuestas HTTP locales y redirecciones fuera de alcance, validación de alcance y exclusiones, planificación autónoma con las 10 comprobaciones activas por defecto, integración ZAP simulada (planes pasivo/activo, autenticación form/json/http y bearer/jwt, semillas, OpenAPI/GraphQL, presupuesto de tiempo, exclusiones, código de advertencia 2, informe ausente, parser y filtrado de instancias), persistencia de artefactos, modo de importación, resolución de herramientas empaquetadas, extracción y saneamiento de errores de OpenCode, generación de sesión y registro del resumen/consumo de OpenCode. También existe una prueba de humo real con ZAP ignorada por defecto: define `PENTSTS_ZAP_JAVA` y `PENTSTS_ZAP_JAR` y ejecuta `cargo test smoke_zap_real_pasivo_contra_servidor_local -- --ignored`. La distribución usa `cargo-dist` y GitHub Actions (`.github/workflows/release.yml`).
+La suite cubre ejecutables simulados (salida grande, timeout, cancelación, herramienta ausente, versión incompatible, argumentos redactados), respuestas HTTP locales y redirecciones fuera de alcance, validación de alcance y exclusiones, planificación autónoma con las 10 comprobaciones activas por defecto, integración Nmap simulada (parser del XML oficial con puertos abiertos, servicios, versiones y confianza; planificación opt-in y ejecución con ejecutable simulado), integración ZAP simulada (planes pasivo/activo, autenticación form/json/http y bearer/jwt, semillas, OpenAPI/GraphQL, presupuesto de tiempo, exclusiones, código de advertencia 2, informe ausente, parser y filtrado de instancias), persistencia de artefactos, modo de importación, resolución de herramientas empaquetadas, extracción y saneamiento de errores de OpenCode, generación de sesión y registro del resumen/consumo de OpenCode. También existe una prueba de humo real con ZAP ignorada por defecto: define `PENTSTS_ZAP_JAVA` y `PENTSTS_ZAP_JAR` y ejecuta `cargo test smoke_zap_real_pasivo_contra_servidor_local -- --ignored`. La distribución usa `cargo-dist` y GitHub Actions (`.github/workflows/release.yml`).
 
 El empaquetado de herramientas se realiza en `.github/build-setup.yml` mediante `scripts/preparar_herramientas.py`: descarga versiones fijas con SHA256, extrae los binarios en `herramientas/bin`, copia las plantillas de `recursos/nuclei-templates` y la lista común, y `dist-workspace.toml` incluye esa carpeta en los archivos `.zip`/`.tar.xz` de cada target. Los targets actuales de release son `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` y `x86_64-apple-darwin`; `aarch64-apple-darwin` está omitido temporalmente por falta de runner en GitHub Actions. Para regenerar la configuración de cargo-dist localmente usa `dist generate`.
 
-**Alcance de la verificación:** la compilación, las pruebas unitarias y el flujo CLI se verificaron en local con ejecutables simulados y un servidor HTTP local. Las herramientas externas empaquetadas (httpx, Nuclei, Katana, Subfinder, ffuf, Gobuster, Webanalyze y Naabu) también se ejecutaron contra un objetivo autorizado durante la validación de las versiones 0.5.0-0.8.1, incluido el resumen de OpenCode con `opencode-go/deepseek-v4.1-flash` en 0.8.1. La integración ZAP 2.17.1 se verificó en modo pasivo contra un servidor local en 0.9.0 y con autenticación Bearer/JWT (cabecera `Authorization` verificada en todas las peticiones, alertas pasivas y activas en el informe) contra un servidor local en 0.9.3; en 0.9.3 también se ejecutó de extremo a extremo contra un objetivo autorizado con API JSON protegida por JWT, usando `semillas`, spider y `activeScan`, y en 0.9.4 se añadieron pruebas de conservación de la URL objetivo (incluida la barra final) y rechazo de esquemas o credenciales inválidas. Los modos activo, autenticación form/json/http, semillas, OpenAPI y GraphQL están cubiertos por pruebas con ZAP simulado y el flujo Bearer también se ejecutó de extremo a extremo contra ZAP 2.17.1 real.
+**Alcance de la verificación:** la compilación, las pruebas unitarias y el flujo CLI se verificaron en local con ejecutables simulados y un servidor HTTP local. Las herramientas externas empaquetadas (httpx, Nuclei, Katana, Subfinder, ffuf, Gobuster, Webanalyze y Naabu) también se ejecutaron contra un objetivo autorizado durante la validación de las versiones 0.5.0-0.8.1, incluido el resumen de OpenCode con `opencode-go/deepseek-v4.1-flash` en 0.8.1. La integración ZAP 2.17.1 se verificó en modo pasivo contra un servidor local en 0.9.0 y con autenticación Bearer/JWT (cabecera `Authorization` verificada en todas las peticiones, alertas pasivas y activas en el informe) contra un servidor local en 0.9.3; en 0.9.3 también se ejecutó de extremo a extremo contra un objetivo autorizado con API JSON protegida por JWT, usando `semillas`, spider y `activeScan`, y en 0.9.4 se añadieron pruebas de conservación de la URL objetivo (incluida la barra final) y rechazo de esquemas o credenciales inválidas. Los modos activo, autenticación form/json/http, semillas, OpenAPI y GraphQL están cubiertos por pruebas con ZAP simulado y el flujo Bearer también se ejecutó de extremo a extremo contra ZAP 2.17.1 real. La integración Nmap se verificó en 0.10.0 con Nmap 7.92 real contra un servidor local autorizado: `pentsts run` ejecutó la herramienta con sus argumentos predeterminados, parseó el XML oficial y expuso servicios, productos, versiones y confianza de identificación como observaciones; el parser y el flujo también están cubiertos con fixture XML y ejecutable simulado, y el instalador completo de Windows descarga y verifica Nmap 7.92 portable.
 
 ## Organización del código
 

@@ -260,6 +260,75 @@ mod pruebas_revision {
     }
 
     #[test]
+    fn nmap_simulado_importa_xml_y_expone_puertos_servicios_y_confianza() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/nmap.xml"
+        ));
+        #[cfg(windows)]
+        let (prog, prefix) = {
+            let contenido = format!(
+                "if ($args -contains '--version') {{ Write-Output 'Nmap version 7.95 ( https://nmap.org )'; exit 0 }}\nWrite-Output @'\n{xml}\n'@\n"
+            );
+            script(dir.path(), "nmap.ps1", &contenido)
+        };
+        #[cfg(unix)]
+        let (prog, prefix) = {
+            let contenido = format!(
+                "if [ \"$1\" = \"--version\" ]; then echo 'Nmap version 7.95 ( https://nmap.org )'; exit 0; fi\ncat <<'XML'\n{xml}\nXML\n"
+            );
+            script(dir.path(), "nmap.sh", &contenido)
+        };
+        let mut config = config_solo(Some("nmap"));
+        let nmap = config.herramientas.get_mut("nmap").unwrap();
+        nmap.ruta = Some(prog);
+        let mut args = prefix.clone();
+        args.push("{host}".into());
+        nmap.argumentos = Some(args);
+        let mut args_version = prefix;
+        args_version.push("--version".into());
+        nmap.argumentos_version = Some(args_version);
+        nmap.timeout_segundos = Some(20);
+        let almacen = Almacenamiento::en(dir.path().join("ejecuciones"));
+        let informe = revisar(
+            None,
+            Some(&config),
+            alcance("http://127.0.0.1:9999/inicio".into()),
+            10,
+            &almacen,
+            None,
+        )
+        .unwrap();
+        let tarea = informe
+            .resultados
+            .iter()
+            .find(|r| {
+                r.operacion
+                    .as_ref()
+                    .is_some_and(|o| o.herramienta == "nmap")
+            })
+            .unwrap();
+        assert_eq!(tarea.estado, EstadoTarea::Completada);
+        assert_eq!(
+            tarea.operacion.as_ref().unwrap().version.as_deref(),
+            Some("7.95")
+        );
+        assert!(informe.observaciones.iter().any(|o| {
+            o.contains("Servicio identificado por Nmap: 443/tcp abierto en 127.0.0.1")
+                && o.contains("producto: nginx")
+                && o.contains("versión: 1.25.0")
+                && o.contains("confianza de identificación: 10/10")
+        }));
+        assert!(
+            informe.observaciones.iter().any(|o| {
+                o.contains("Puerto abierto registrado por Nmap: 8443/tcp en 127.0.0.1")
+            })
+        );
+        assert!(!informe.observaciones.iter().any(|o| o.contains("8080/tcp")));
+    }
+
+    #[test]
     fn zap_pasivo_y_activo_generan_plan_importan_informe_y_registran_advertencias() {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(windows)]

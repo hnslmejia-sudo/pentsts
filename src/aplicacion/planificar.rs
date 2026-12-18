@@ -414,6 +414,33 @@ mod pruebas {
     }
 
     #[test]
+    fn nmap_es_opt_in_y_escanea_el_host_al_habilitarlo() {
+        let config = ConfigHerramientas::por_defecto();
+        let plan = planificar_autonoma(IdEjecucion::nuevo(1), alcance(), &config).unwrap();
+        assert!(plan.tareas.iter().all(|tarea| {
+            tarea
+                .importacion
+                .as_ref()
+                .is_none_or(|i| i.herramienta != "nmap")
+        }));
+
+        let mut config = config;
+        config.herramientas.get_mut("nmap").unwrap().habilitada = Some(true);
+        let plan = planificar_autonoma(IdEjecucion::nuevo(2), alcance(), &config).unwrap();
+        let nmap = plan
+            .tareas
+            .iter()
+            .find(|t| {
+                t.importacion
+                    .as_ref()
+                    .is_some_and(|i| i.herramienta == "nmap")
+            })
+            .unwrap();
+        assert!(nmap.nota.is_none());
+        assert_eq!(nmap.importacion.as_ref().unwrap().activo, "127.0.0.1");
+    }
+
+    #[test]
     fn exclusiones_omiten_herramientas_sin_control_suficiente() {
         let mut a = alcance();
         a.exclusiones.push("/privado".into());

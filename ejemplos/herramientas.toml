@@ -76,6 +76,17 @@ argumentos = ["dir", "-u", "{url}", "-w", "{recursos}/wordlists/common.txt", "-q
 timeout_segundos = 300
 limite_salida_bytes = 1048576
 
+[herramientas."nmap"]
+# Opcional (opt-in). Requiere una instalacion externa de Nmap; no se empaqueta en
+# las releases. Por defecto queda deshabilitada para no alterar el flujo habitual.
+habilitada = false
+ruta = "nmap"
+# Escaneo TCP connect sin privilegios, deteccion de versiones y XML por stdout.
+# Ajusta --top-ports o usa -p solo con autorizacion expresa.
+argumentos = ["-sT", "-sV", "--version-light", "-Pn", "-n", "--top-ports", "100", "-T3", "--host-timeout", "240s", "-oX", "-", "{host}"]
+timeout_segundos = 300
+limite_salida_bytes = 1048576
+
 [herramientas."zap"]
 # Opcional (opt-in). Requiere una instalación externa de OWASP ZAP con Java y
 # los add-ons de Automation Framework, Spider, Passive Scanner y Report Generation.
